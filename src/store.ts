@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import { accountStorageKey, getPlatformState, displayProfile, assignedProfiles, runtimeProvider } from './lib/platform'
+import { normalizeListingImageCount } from './lib/listingPlanner'
 import type {
   AgentConversation,
   AgentMessage,
@@ -738,6 +739,8 @@ export function getPersistedState(state: AppState) {
     supportPromptSkippedForImportedData: state.supportPromptSkippedForImportedData,
     historyPageSize: state.historyPageSize,
     amazonPlannerListingTargetSize: state.amazonPlannerListingTargetSize,
+    amazonPlannerListingImageCount: state.amazonPlannerListingImageCount,
+    amazonPlannerVisualStyleMode: state.amazonPlannerVisualStyleMode,
     adminAccess: state.adminAccess,
   }
 }
@@ -857,8 +860,12 @@ export function mergePersistedState(persistedState: unknown, currentState: AppSt
     supportPromptSkippedForImportedData: Boolean(persisted.supportPromptSkippedForImportedData),
     historyPageSize: normalizeHistoryPageSize(persisted.historyPageSize),
     amazonPlannerListingTargetSize: normalizeListingTargetSize(persisted.amazonPlannerListingTargetSize),
+    amazonPlannerListingImageCount: normalizeListingImageCount(persisted.amazonPlannerListingImageCount),
+    amazonPlannerVisualStyleMode: persisted.amazonPlannerVisualStyleMode === 'ai' ? 'ai' : 'builtin',
     adminAccess: normalizeAdminAccess(persisted.adminAccess),
-    isAdminAuthenticated: false,
+    // Platform identity was verified before store hydration. Never restore this
+    // flag from browser storage, or reset a verified admin until the next poll.
+    isAdminAuthenticated: getPlatformState().enabled && (getPlatformState().user?.role ?? 0) >= 10,
     prompt: pagePromptDrafts.home,
     inputImages: galleryInputDraft?.inputImages ?? [],
     maskDraft: galleryInputDraft?.maskDraft ?? null,
@@ -916,6 +923,10 @@ interface AppState {
   settings: AppSettings
   setSettings: (s: Partial<AppSettings>) => void
   amazonPlannerListingTargetSize: string
+  amazonPlannerListingImageCount: number
+  amazonPlannerVisualStyleMode: 'builtin' | 'ai'
+  setAmazonPlannerListingImageCount: (count: number) => void
+  setAmazonPlannerVisualStyleMode: (mode: 'builtin' | 'ai') => void
   setAmazonPlannerListingTargetSize: (size: string) => void
   dismissedCodexCliPrompts: string[]
   dismissCodexCliPrompt: (key: string) => void
@@ -1437,6 +1448,10 @@ export const useStore = create<AppState>()(
         }
       }),
       amazonPlannerListingTargetSize: DEFAULT_LISTING_TARGET_SIZE,
+      amazonPlannerListingImageCount: normalizeListingImageCount(undefined),
+      amazonPlannerVisualStyleMode: 'builtin',
+      setAmazonPlannerListingImageCount: (count) => set({ amazonPlannerListingImageCount: normalizeListingImageCount(count) }),
+      setAmazonPlannerVisualStyleMode: (mode) => set({ amazonPlannerVisualStyleMode: mode === 'ai' ? 'ai' : 'builtin' }),
       setAmazonPlannerListingTargetSize: (size) => set((state) => ({
         amazonPlannerListingTargetSize: normalizeListingTargetSize(size, state.amazonPlannerListingTargetSize),
       })),
@@ -4584,6 +4599,7 @@ async function executeTask(taskId: string, options: { referenceImageLimit?: numb
     }
     const partialImageIdsToClean = latestBeforeUpdate.streamPartialImageIds || []
     const completedRawImageUrls = mergeRawImageUrls(latestBeforeUpdate.rawImageUrls, result.rawImageUrls)
+    const completedAt = Date.now()
     clearOpenAIWatchdogTimer(taskId)
     useStore.getState().setTaskStreamPreview(taskId)
     updateTaskInStore(taskId, {
@@ -4594,8 +4610,9 @@ async function executeTask(taskId: string, options: { referenceImageLimit?: numb
       actualParamsByImage,
       revisedPromptByImage: revisedPromptByImage && Object.keys(revisedPromptByImage).length > 0 ? revisedPromptByImage : undefined,
       status: 'done',
-      finishedAt: Date.now(),
-      elapsed: Date.now() - task.createdAt,
+      finishedAt: completedAt,
+      elapsed: completedAt - task.createdAt,
+      imageTiming: result.downloadElapsedMs == null ? undefined : { completedAt, downloadMs: result.downloadElapsedMs },
       falRecoverable: false,
       customRecoverable: false,
     })

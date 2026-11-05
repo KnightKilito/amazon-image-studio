@@ -23,11 +23,11 @@ export async function platformRequest<T>(path: string, init: RequestInit = {}): 
   const response = await fetch(path, { ...init, credentials: 'same-origin', cache: 'no-store', headers: {
     'Content-Type': 'application/json', 'X-Studio-CSRF': state.csrf, ...(state.user ? { 'X-Studio-User': String(state.user.id) } : {}), ...init.headers,
   } })
-  if ((response.status === 401 || response.status === 409) && state.user) {
+  const data = await response.json().catch(() => ({}))
+  if ((response.status === 401 || (response.status === 409 && data.error === '账户已在其他页面切换，请重新加载')) && state.user) {
     update({ user: null, csrf: '', connections: null, selections: {} })
     window.location.reload()
   }
-  const data = await response.json().catch(() => ({}))
   if (!response.ok) throw Object.assign(new Error(data.error || `请求失败：${response.status}`), { status: response.status })
   return data
 }
@@ -42,7 +42,12 @@ export async function bootstrapPlatform() {
     await refreshConnections()
   } catch (error) { if (state.user || (error as { status?: number }).status !== 401) throw error }
 }
-export async function refreshConnections() {
+let connectionRefresh: Promise<void> | null = null
+export function refreshConnections(): Promise<void> {
+  if (!connectionRefresh) connectionRefresh = refreshConnectionsOnce().finally(() => { connectionRefresh = null })
+  return connectionRefresh
+}
+async function refreshConnectionsOnce() {
   if (!state.enabled || !state.user) return
   const session = await platformRequest<{ user: PlatformUser; csrf: string }>('/studio-api/session')
   if (session.user.id !== state.user.id) { update({ user: null, connections: null, csrf: '', selections: {} }); window.location.reload(); return }

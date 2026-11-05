@@ -31,6 +31,7 @@ import { normalizeSettings } from './lib/apiProfiles'
 export default function App() {
   useEffect(() => {
     let previous = getPlatformState()
+    if (previous.enabled) useStore.setState({ isAdminAuthenticated: (previous.user?.role ?? 0) >= 10 })
     return subscribePlatform(() => {
       const next = getPlatformState()
       if (next.user && (next.connections !== previous.connections || next.selections !== previous.selections || next.user.role !== previous.user?.role)) {

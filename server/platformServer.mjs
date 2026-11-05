@@ -59,7 +59,7 @@ export function createPlatformServer({ config, store = createPlatformStore(confi
   }
   const cookieName = config.secureCookie ? '__Host-studio' : 'studio_session'
   const setCookie = (res, value, maxAge) => res.setHeader('Set-Cookie', `${cookieName}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${config.secureCookie ? '; Secure' : ''}`)
-  async function authenticate(req) {
+  async function authenticate(req, res) {
     const raw = (req.headers.cookie || '').split(';').map(v => v.trim()).find(v => v.startsWith(cookieName + '='))?.slice(cookieName.length + 1)
     if (!raw || !/^[a-f0-9]{64}$/.test(raw)) fail(401, '请先登录')
     const id = hash(raw)
@@ -71,6 +71,17 @@ export function createPlatformServer({ config, store = createPlatformStore(confi
       catch (error) { if (error.status === 401 || error.status === 403) store.deleteSession(id); throw error }
       if (Number(user.id) !== session.auth.userId || (user.status !== undefined && user.status !== 1)) { store.deleteSession(id); fail(401, '账户已停用') }
       session.user = user
+      // Sliding cookie/session expiry while active, bounded by upstream refresh
+      // validity and a 30-day absolute lifetime. Never renew a rejected identity.
+      const now = Date.now()
+      const createdAt = session.createdAt ?? session.expires - SESSION_TTL
+      const absoluteExpiry = createdAt + 30 * 24 * 60 * 60 * 1000
+      if (now >= absoluteExpiry) { store.deleteSession(id); fail(401, '登录已失效，请重新登录') }
+      session.createdAt = createdAt
+      if (session.expires - now < SESSION_TTL / 2) {
+        session.expires = Math.min(now + SESSION_TTL, absoluteExpiry)
+        setCookie(res, raw, Math.floor((session.expires - now) / 1000))
+      }
       store.putSession(id, session, session.expires)
       return { ...session, id }
     })
@@ -138,7 +149,7 @@ export function createPlatformServer({ config, store = createPlatformStore(confi
         return json(res, 200, { user: publicUser(user), csrf })
       }
       if (!path.startsWith('/studio-api/') && path !== '/admin-api/settings') fail(404, '接口不存在')
-      const session = await authenticate(req)
+      const session = await authenticate(req, res)
       const userId = session.user.id
       if (req.headers['x-studio-user'] && req.headers['x-studio-user'] !== String(userId)) fail(409, '账户已在其他页面切换，请重新加载')
       if (!['GET', 'HEAD'].includes(req.method)) checkWrite(req, session)
@@ -229,6 +240,17 @@ export function createPlatformServer({ config, store = createPlatformStore(confi
           store.audit(userId, 'connections.bulk')
         }
         return json(res, 200, { rows: preview, applied: input.preview !== true })
+      }
+      const reveal = path.match(/^\/studio-api\/admin\/users\/(\d+)\/connections\/([\w-]+)\/key$/)
+      if (reveal && req.method === 'POST') {
+        const targetId = Number(reveal[1])
+        await upstream.request('/api/user/' + targetId, session.auth)
+        const input = await bodyJson(req), assignment = store.assignment(targetId)
+        if (input.version !== assignment.version) fail(400, '配置已更新，请刷新当前配置后再查看 Key')
+        const profile = asManagedProfiles(assignment.profiles).find(p => p.id === reveal[2])
+        if (!profile) fail(404, '配置不存在或已撤销')
+        store.audit(userId, 'connections.key_view', targetId)
+        return json(res, 200, { apiKey: profile.apiKey })
       }
       const match = path.match(/^\/studio-api\/admin\/users\/(\d+)\/connections$/)
       if (match) {

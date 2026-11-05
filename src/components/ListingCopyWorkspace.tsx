@@ -32,6 +32,8 @@ import {
   type ListingCopyKnowledgeSource,
 } from '../lib/listingCopyKnowledge'
 import { generateListingCopy } from '../lib/listingCopyApi'
+import ListingResultSection from './ListingResultSection'
+import { listingCopyHomeText, mergeListingCopySection, useListingHomeTransfer, type ListingCopySection } from '../lib/listingCopyActions'
 import { preparePlannerReferenceImagePayload } from '../lib/referenceImagePayload'
 import {
   deleteListingCopySession,
@@ -212,7 +214,7 @@ function BilingualEditor(props: {
   const renderSide = (language: 'en' | 'zh', label: string) => (
     <div className="min-w-0">
       <div className="mb-1.5 flex items-center justify-between gap-2">
-        <span className="text-xs font-medium text-gray-500 dark:text-gray-400">{label}</span>
+        <span className={`rounded-md px-2 py-1 text-[11px] font-semibold ${language === 'en' ? 'bg-blue-100/70 text-blue-700 dark:bg-blue-400/10 dark:text-blue-300' : 'bg-slate-100 text-slate-500 dark:bg-white/[0.06] dark:text-slate-400'}`}>{language === 'en' ? 'EN · 英文成稿' : 'ZH · 中文对照'}</span>
         {language === 'en' && props.englishLimit != null && (
           <span className={`text-[11px] font-medium ${overLimit ? 'text-red-500' : 'text-gray-400 dark:text-gray-500'}`}>
             {characterCount}/{props.englishLimit}
@@ -222,6 +224,7 @@ function BilingualEditor(props: {
       <div className="relative">
         <textarea
           value={props.value[language]}
+          aria-label={`${props.label}${label}`}
           rows={props.rows ?? 3}
           onChange={(event) => props.onChange({ ...props.value, [language]: event.target.value })}
           className={`${FIELD_CLASS} resize-y ${overLimit && language === 'en' ? '!border-red-300 focus:!border-red-400 focus:!ring-red-500/15' : ''}`}
@@ -234,7 +237,7 @@ function BilingualEditor(props: {
   )
 
   return (
-    <section className="rounded-xl border border-gray-200 bg-gray-50/70 p-3 dark:border-white/[0.08] dark:bg-gray-950/60">
+    <section className="rounded-xl border border-white/80 bg-white/45 p-3 dark:border-white/[0.05] dark:bg-gray-950/25 sm:p-4">
       <h4 className="mb-3 text-sm font-semibold text-gray-800 dark:text-gray-100">{props.label}</h4>
       <div className="grid gap-3 lg:grid-cols-2">
         {renderSide('en', '英文')}
@@ -292,6 +295,9 @@ export default function ListingCopyWorkspace() {
   const [showSystemKnowledgeBase, setShowSystemKnowledgeBase] = useState(false)
   const [knowledgeBaseView, setKnowledgeBaseView] = useState<ListingCopyKnowledgeSource['id']>('title-prompt')
   const [result, setResult] = useState<ListingCopyResult | null>(null)
+  const [regeneratingSection, setRegeneratingSection] = useState<ListingCopySection | null>(null)
+  const latestResultRef = useRef(result)
+  latestResultRef.current = result
   const [referenceImages, setReferenceImages] = useState<InputImage[]>([])
   const [sessions, setSessions] = useState<ListingCopySession[]>([])
   const [showHistory, setShowHistory] = useState(false)
@@ -352,7 +358,7 @@ export default function ListingCopyWorkspace() {
     )
     if (!result.images.length) {
       showToast(`首页参考图容量不足（上限 ${uploadLimit} 张，当前风格参考图占用 ${styleReferenceCount} 张）`, 'error')
-      return
+      return false
     }
 
     const nextIds = new Set(result.images.map((image) => image.id))
@@ -367,6 +373,26 @@ export default function ListingCopyWorkspace() {
       result.skippedCount > 0 ? `${result.skippedCount} 张超出首页上限` : '',
     ].filter(Boolean)
     showToast(details.join('，'), 'success')
+    return true
+  }
+
+  const transferToHome = (withImages: boolean) => {
+    if (!result) return
+    if (useListingHomeTransfer.getState().planning) { showToast('首页正在策划，请完成或停止后再传输', 'info'); return }
+    useStore.getState().setConfirmDialog({
+      title: withImages ? '图文一起传到首页' : '标题与五点传到首页',
+      message: withImages
+        ? '将用当前参考图、标题和五点描述替换首页对应输入，首页的风格参考图会保留。传输后不会自动发起 AI 请求。'
+        : '将用当前标题和五点描述替换首页对应文字输入，首页参考图保持不变。传输后不会自动发起 AI 请求。',
+      confirmText: '确认传输',
+      action: () => {
+        if (useListingHomeTransfer.getState().planning) { showToast('首页正在策划，请完成或停止后再传输', 'info'); return }
+        if (withImages && !syncReferenceImagesToHome()) return
+        useListingHomeTransfer.setState({ pending: listingCopyHomeText(result) })
+        useStore.getState().setAppPage('home')
+        showToast('已传入首页，可直接点击 AI 策划；尚未发起请求', 'success')
+      },
+    })
   }
 
   useEffect(() => {
@@ -477,7 +503,8 @@ export default function ListingCopyWorkspace() {
     showToast('文案历史已恢复为当前草稿', 'success')
   }
 
-  const runGeneration = async (sellerRefinement = '') => {
+  const runGeneration = async (sellerRefinement = '', section?: ListingCopySection) => {
+    if (abortControllerRef.current) return
     const refinementRequest = sellerRefinement.trim()
     const resultBeforeRefinement = result
     if (refinementRequest && !resultBeforeRefinement) {
@@ -499,10 +526,10 @@ export default function ListingCopyWorkspace() {
       return
     }
 
-    abortControllerRef.current?.abort()
     const controller = new AbortController()
     abortControllerRef.current = controller
     setIsGenerating(true)
+    setRegeneratingSection(section ?? null)
     setIsRefining(Boolean(refinementRequest))
     setValidationIssues([])
     setStatus(refinementRequest ? '正在准备当前文案与参考图…' : '正在准备产品资料与参考图…')
@@ -532,22 +559,23 @@ export default function ListingCopyWorkspace() {
         onTextDelta: (delta) => setGenerationRun((current) => ({ ...current, responseText: current.responseText + delta })),
       })
       if (controller.signal.aborted) return
-      setResult(generated.result)
+      const nextResult = section && latestResultRef.current ? mergeListingCopySection(latestResultRef.current, generated.result, section) : generated.result
+      setResult(nextResult)
       if (refinementRequest) {
         setShowRefinement(false)
         setRefinementInstruction('')
       }
-      setValidationIssues(generated.validationIssues)
+      setValidationIssues(validateListingCopyResult(nextResult))
       setGenerationRun((current) => ({ ...current, status: 'success', finishedAt: Date.now(), responseText: generated.rawResponseText || current.responseText }))
       const now = Date.now()
       const version: ListingCopySession = {
         id: createVersionId(),
         kind: 'version',
-        title: titleForSession(input, generated.result),
+        title: titleForSession(input, nextResult),
         marketplace,
         input: cloneInput(input),
         prompts: { ...prompts },
-        result: generated.result,
+        result: nextResult,
         profitInput: cloneProfit(profitInput),
         referenceImageIds: referenceImages.map((image) => image.id),
         createdAt: now,
@@ -555,7 +583,7 @@ export default function ListingCopyWorkspace() {
       }
       await putListingCopySession(version)
       setSessions((current) => [version, ...current])
-      const successMessage = refinementRequest
+      const successMessage = section ? `已重新策划${section === 'title' ? '标题' : section === 'bullets' ? '五点' : '长描述'}，其余文案保持不变` : refinementRequest
         ? generated.validationIssues.length ? '文案已优化，请检查标红规则' : '当前 Listing 文案已优化'
         : generated.validationIssues.length ? '文案已生成，请检查标红规则' : generated.repaired ? '文案已生成并自动修复' : 'Listing 文案已生成'
       showToast(successMessage, generated.validationIssues.length ? 'info' : 'success')
@@ -568,6 +596,7 @@ export default function ListingCopyWorkspace() {
     } finally {
       if (abortControllerRef.current === controller) abortControllerRef.current = null
       setIsGenerating(false)
+      setRegeneratingSection(null)
       setIsRefining(false)
       setStatus('')
     }
@@ -576,6 +605,7 @@ export default function ListingCopyWorkspace() {
   const updateBilingual = (key: 'itemName' | 'itemHighlight' | 'longDescription' | 'backendSearchTerms', value: BilingualText) => {
     setResult((current) => current ? { ...current, [key]: value } : current)
   }
+  const regenerateButton = (section: ListingCopySection, label: string) => <button type="button" disabled={isGenerating} aria-busy={isGenerating && regeneratingSection === section} onClick={() => void runGeneration(`只重新策划${label}，根据原始资料和该部分提示词改进内容，其他字段原样保留。`, section)} className="inline-flex min-h-8 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-current/15 bg-white/80 px-3 py-2 text-xs font-semibold text-gray-700 shadow-sm transition hover:bg-white hover:text-blue-600 disabled:cursor-not-allowed disabled:opacity-40 dark:bg-white/[0.06] dark:text-gray-200 dark:hover:bg-white/10"><RefreshIcon className={`h-3.5 w-3.5 ${isGenerating && regeneratingSection === section ? 'animate-spin' : ''}`} />重新策划{label}</button>
 
   const coreKeywordsText = result ? {
     en: result.coreKeywords.map((keyword) => keyword.en).filter(Boolean).join(', '),
@@ -772,19 +802,30 @@ export default function ListingCopyWorkspace() {
 
         <section className={`${CARD_CLASS} p-4 sm:p-5`}>
           <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"><div><h3 className="font-bold text-gray-900 dark:text-white">中英文 Listing 文案</h3><p className="mt-1 text-xs text-gray-400">先查看 AI 的标题策划依据，再复制或编辑最终主标题、辅助标题和正文。</p></div>{result && <div className="flex flex-wrap gap-2"><button type="button" onClick={() => setShowRefinement((value) => !value)} disabled={isGenerating} className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-violet-200 bg-violet-50 px-2.5 text-xs font-semibold text-violet-700 transition hover:bg-violet-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-violet-400/20 dark:bg-violet-400/10 dark:text-violet-200 dark:hover:bg-violet-400/15"><EditIcon className="h-4 w-4" />优化当前文案</button><CopyButton value={formatAllEnglishListingCopy(result)} label="复制全部英文" showLabel onCopied={() => showToast('全部英文文案已复制', 'success')} /></div>}</div>
+          {result && <div className="mb-4 flex flex-wrap gap-2">
+            <button type="button" disabled={isGenerating} onClick={() => transferToHome(false)} className="rounded-xl border border-gray-200 px-3 py-2 text-xs font-semibold dark:border-white/10">标题与五点传到首页</button>
+            <button type="button" disabled={isGenerating || !referenceImages.length} onClick={() => transferToHome(true)} className="rounded-xl bg-blue-600 px-3 py-2 text-xs font-semibold text-white disabled:opacity-40">图文一起传到首页</button>
+          </div>}
           {!result ? <div className="rounded-xl border border-dashed border-gray-300 py-16 text-center dark:border-white/[0.12]"><div className="text-sm font-medium text-gray-500 dark:text-gray-300">生成结果会显示在这里</div><div className="mt-1 text-xs text-gray-400">Item Name 与 Item Highlight 始终独立，不会拼接。</div></div> : <div className="space-y-3">
             {showRefinement && <section className="rounded-2xl border border-violet-200 bg-gradient-to-br from-violet-50 via-white to-blue-50/60 p-4 dark:border-violet-400/20 dark:from-violet-500/10 dark:via-gray-900 dark:to-blue-500/10"><div className="flex items-start justify-between gap-3"><div><h4 className="text-sm font-bold text-gray-900 dark:text-white">继续优化当前文案</h4><p className="mt-1 text-xs leading-5 text-gray-500 dark:text-gray-400">AI 会同时参考当前结果、原始产品资料和产品图，只修改你提出的部分，并把新结果保存为一个历史版本。</p></div><button type="button" aria-label="关闭优化当前文案" onClick={() => setShowRefinement(false)} className="rounded-lg p-1.5 text-gray-400 transition hover:bg-white hover:text-gray-700 dark:hover:bg-white/[0.06] dark:hover:text-gray-200"><CloseIcon className="h-4 w-4" /></button></div><textarea value={refinementInstruction} onChange={(event) => setRefinementInstruction(event.target.value)} rows={4} placeholder="例如：保留标题，把五点和长描述写得更华丽；结合凹凸橡胶鞋底突出防滑与强抓地；结合高防水台说明16厘米高跟的实际坡度与稳定感。" className={`${FIELD_CLASS} mt-3 resize-y pr-3`} /><div className="mt-3 flex flex-wrap items-center justify-end gap-2"><button type="button" onClick={() => { setShowRefinement(false); setRefinementInstruction('') }} disabled={isGenerating} className="h-9 rounded-xl border border-gray-200 px-3 text-xs font-semibold text-gray-600 hover:bg-white disabled:opacity-50 dark:border-white/[0.08] dark:text-gray-300 dark:hover:bg-white/[0.06]">取消</button><button type="button" onClick={() => void runGeneration(refinementInstruction)} disabled={isGenerating || !refinementInstruction.trim()} className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl bg-violet-600 px-4 text-xs font-bold text-white shadow-sm transition hover:bg-violet-700 disabled:cursor-not-allowed disabled:opacity-50"><EditIcon className="h-4 w-4" />{isRefining ? status || '正在优化…' : '提交优化要求'}</button></div></section>}
             {validationIssues.length > 0 && <div className="rounded-xl border border-red-200 bg-red-50 p-3 dark:border-red-400/20 dark:bg-red-400/10"><div className="text-xs font-bold text-red-700 dark:text-red-200">需要人工检查</div><ul className="mt-1 list-disc space-y-0.5 pl-5 text-xs text-red-600 dark:text-red-300">{validationIssues.map((issue) => <li key={issue}>{issue}</li>)}</ul></div>}
-            {(result.titleAnalysis ?? '').trim() && <section className="overflow-hidden rounded-2xl border border-blue-200 bg-gradient-to-br from-blue-50 via-white to-violet-50/70 dark:border-blue-400/20 dark:from-blue-500/10 dark:via-gray-900 dark:to-violet-500/10"><div className="flex items-center justify-between gap-3 border-b border-blue-100 px-4 py-3 dark:border-blue-400/15"><div><h4 className="text-sm font-bold text-gray-900 dark:text-white">AI 标题策划分析</h4><p className="mt-0.5 text-[11px] text-gray-500 dark:text-gray-400">商品身份、图片识别节点、关键词分层与标题取舍</p></div><CopyButton value={result.titleAnalysis ?? ''} label="复制策划分析" showLabel onCopied={() => showToast('标题策划分析已复制', 'success')} /></div><article className="break-words px-4 py-4 text-sm leading-7 text-gray-700 dark:text-gray-300 [&_h2]:mb-3 [&_h2]:text-lg [&_h2]:font-bold [&_h2]:text-gray-900 dark:[&_h2]:text-white [&_h3]:mb-2 [&_h3]:mt-4 [&_h3]:font-bold [&_h3]:text-gray-900 dark:[&_h3]:text-white [&_li]:mb-1 [&_p]:mb-3 [&_strong]:font-bold [&_strong]:text-gray-900 dark:[&_strong]:text-white [&_ul]:mb-3 [&_ul]:list-disc [&_ul]:pl-5" dangerouslySetInnerHTML={{ __html: listingDescriptionToHtml(result.titleAnalysis ?? '', { allowMarkdown: true }) }} /></section>}
+            <ListingResultSection id="listing-result-title" number="01" title="标题与商品定位" description="主标题负责商品识别，辅助标题补充价值；两者分别编辑与复制。" tone="blue" actions={regenerateButton('title', '标题')}>
+            {(result.titleAnalysis ?? '').trim() && <details className="overflow-hidden rounded-2xl border border-blue-200 bg-gradient-to-br from-blue-50 via-white to-violet-50/70 dark:border-blue-400/20 dark:from-blue-500/10 dark:via-gray-900 dark:to-violet-500/10"><summary className="flex cursor-pointer items-center justify-between gap-3 px-4 py-3"><div><h4 className="text-sm font-bold text-gray-900 dark:text-white">AI 标题策划分析 <span className="ml-2 text-[11px] font-normal text-blue-500">点击展开 / 收起</span></h4><p className="mt-0.5 text-[11px] text-gray-500 dark:text-gray-400">商品身份、图片识别节点、关键词分层与标题取舍</p></div><CopyButton value={result.titleAnalysis ?? ''} label="复制策划分析" showLabel onCopied={() => showToast('标题策划分析已复制', 'success')} /></summary><article className="break-words px-4 py-4 text-sm leading-7 text-gray-700 dark:text-gray-300 [&_h2]:mb-3 [&_h2]:text-lg [&_h2]:font-bold [&_h2]:text-gray-900 dark:[&_h2]:text-white [&_h3]:mb-2 [&_h3]:mt-4 [&_h3]:font-bold [&_h3]:text-gray-900 dark:[&_h3]:text-white [&_li]:mb-1 [&_p]:mb-3 [&_strong]:font-bold [&_strong]:text-gray-900 dark:[&_strong]:text-white [&_ul]:mb-3 [&_ul]:list-disc [&_ul]:pl-5" dangerouslySetInnerHTML={{ __html: listingDescriptionToHtml(result.titleAnalysis ?? '', { allowMarkdown: true }) }} /></details>}
             <BilingualEditor label="主标题 Item Name" value={result.itemName} englishLimit={ITEM_NAME_MAX_CHARACTERS} onChange={(value) => updateBilingual('itemName', value)} />
             <BilingualEditor label="辅助标题 Item Highlight" value={result.itemHighlight} englishLimit={ITEM_HIGHLIGHT_MAX_CHARACTERS} onChange={(value) => updateBilingual('itemHighlight', value)} />
-            <section className="flex flex-col gap-3 rounded-xl border border-gray-200 bg-gray-50/70 p-3 dark:border-white/[0.08] dark:bg-gray-950/60 sm:flex-row sm:items-center sm:justify-between"><div><h4 className="text-sm font-semibold text-gray-800 dark:text-gray-100">五点描述</h4><p className="mt-1 text-[11px] text-gray-400">可整组复制，也可继续逐条编辑和复制。</p></div><div className="flex flex-wrap gap-2"><CopyButton value={formatListingCopyBullets(result, 'en')} label="复制五点英文" showLabel onCopied={() => showToast('五点英文已复制', 'success')} /><CopyButton value={formatListingCopyBullets(result, 'zh')} label="复制五点中文" showLabel onCopied={() => showToast('五点中文已复制', 'success')} /></div></section>
+            </ListingResultSection>
+            <ListingResultSection id="listing-result-bullets" number="02" title="五点描述" description="从核心卖点到使用场景，逐条检查事实与表达。" tone="emerald" actions={<>{regenerateButton('bullets', '五点')}<CopyButton value={formatListingCopyBullets(result, 'en')} label="复制五点英文" showLabel onCopied={() => showToast('五点英文已复制', 'success')} /><CopyButton value={formatListingCopyBullets(result, 'zh')} label="复制五点中文" showLabel onCopied={() => showToast('五点中文已复制', 'success')} /></>}>
             {result.bullets.map((bullet, index) => <BilingualEditor key={index} label={`五点描述 ${index + 1}`} value={bullet} rows={4} onChange={(value) => setResult((current) => current ? { ...current, bullets: current.bullets.map((item, itemIndex) => itemIndex === index ? value : item) as ListingCopyResult['bullets'] } : current)} />)}
+            </ListingResultSection>
+            <ListingResultSection id="listing-result-description" number="03" title="长描述" description="先编辑纯文本，再检查排版预览；重策划不会改动标题或五点。" tone="violet" actions={regenerateButton('description', '长描述')}>
             <BilingualEditor label="长描述（纯文本｜推荐提交）" value={result.longDescription} rows={15} onChange={(value) => updateBilingual('longDescription', value)} />
             <section className="rounded-xl border border-gray-200 bg-white p-3 dark:border-white/[0.08] dark:bg-gray-900"><div className="mb-3"><h4 className="text-sm font-semibold text-gray-800 dark:text-gray-100">长描述富文本预览</h4><p className="mt-1 text-[11px] text-gray-400">复制富文本会同时写入 HTML 与纯文本；Amazon 官方已不支持描述 HTML，直接提交时优先复制上方纯文本。</p></div><div className="grid gap-3 lg:grid-cols-2"><SafeHtmlPreview label="英文预览" html={listingDescriptionToHtml(result.longDescription.en)} plainText={result.longDescription.en} /><SafeHtmlPreview label="中文预览" html={listingDescriptionToHtml(result.longDescription.zh)} plainText={result.longDescription.zh} /></div></section>
+            </ListingResultSection>
+            <ListingResultSection id="listing-result-search" number="04" title="关键词与搜索词" description="检查核心关键词与后台搜索词，避免重复和无依据的表述。" tone="slate">
             <BilingualEditor label="核心关键词" value={coreKeywordsText} rows={3} onChange={(value) => setResult((current) => current ? { ...current, coreKeywords: value.en.split(/[,\n]/).map((en, index) => ({ en: en.trim(), zh: value.zh.split(/[，,\n]/)[index]?.trim() ?? '' })).filter((item) => item.en || item.zh) } : current)} />
             <BilingualEditor label="Backend Search Terms" value={result.backendSearchTerms} rows={3} onChange={(value) => updateBilingual('backendSearchTerms', value)} />
-            <section className="rounded-xl border border-gray-200 bg-gray-50/70 p-3 dark:border-white/[0.08] dark:bg-gray-950/60"><div className="mb-3"><h4 className="text-sm font-semibold text-gray-800 dark:text-gray-100">兼容 HTML 长描述</h4><p className="mt-1 text-[11px] text-gray-400">由纯文本在本地安全生成，仅用于仍接受富文本的外部工具；Amazon 商品描述不建议提交 HTML 标签。</p></div><div className="grid gap-3 lg:grid-cols-2">{([{ label: '英文 HTML', value: listingDescriptionToHtml(result.longDescription.en) }, { label: '中文 HTML', value: listingDescriptionToHtml(result.longDescription.zh) }] as const).map((item) => <FieldShell key={item.label} label={item.label} value={item.value}><textarea readOnly value={item.value} rows={13} className={`${FIELD_CLASS} min-h-72 resize-y bg-gray-50 font-mono text-xs leading-5 dark:bg-gray-950`} /></FieldShell>)}</div><div className="mt-4"><div className="mb-3 text-sm font-semibold text-gray-800 dark:text-gray-100">富文本效果预览</div><div className="grid gap-3 lg:grid-cols-2"><SafeHtmlPreview label="英文预览" html={listingDescriptionToHtml(result.longDescription.en)} plainText={result.longDescription.en} /><SafeHtmlPreview label="中文预览" html={listingDescriptionToHtml(result.longDescription.zh)} plainText={result.longDescription.zh} /></div></div></section>
+            </ListingResultSection>
+            <details className="rounded-xl border border-gray-200 bg-gray-50/70 p-3 dark:border-white/[0.08] dark:bg-gray-950/60"><summary className="mb-3 cursor-pointer"><h4 className="text-sm font-semibold text-gray-800 dark:text-gray-100">兼容 HTML 长描述</h4><p className="mt-1 text-[11px] text-gray-400">由纯文本在本地安全生成，仅用于仍接受富文本的外部工具；Amazon 商品描述不建议提交 HTML 标签。</p></summary><div className="grid gap-3 lg:grid-cols-2">{([{ label: '英文 HTML', value: listingDescriptionToHtml(result.longDescription.en) }, { label: '中文 HTML', value: listingDescriptionToHtml(result.longDescription.zh) }] as const).map((item) => <FieldShell key={item.label} label={item.label} value={item.value}><textarea readOnly value={item.value} rows={13} className={`${FIELD_CLASS} min-h-72 resize-y bg-gray-50 font-mono text-xs leading-5 dark:bg-gray-950`} /></FieldShell>)}</div><div className="mt-4"><div className="mb-3 text-sm font-semibold text-gray-800 dark:text-gray-100">富文本效果预览</div><div className="grid gap-3 lg:grid-cols-2"><SafeHtmlPreview label="英文预览" html={listingDescriptionToHtml(result.longDescription.en)} plainText={result.longDescription.en} /><SafeHtmlPreview label="中文预览" html={listingDescriptionToHtml(result.longDescription.zh)} plainText={result.longDescription.zh} /></div></div></details>
             {(result.missingFacts.length > 0 || result.complianceWarnings.length > 0) && <div className="grid gap-3 lg:grid-cols-2"><div className="rounded-xl border border-amber-200 bg-amber-50 p-3 dark:border-amber-400/20 dark:bg-amber-400/10"><div className="text-xs font-bold text-amber-700 dark:text-amber-200">缺失信息</div><ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-amber-700 dark:text-amber-300">{result.missingFacts.length ? result.missingFacts.map((item) => <li key={item}>{item}</li>) : <li>无</li>}</ul></div><div className="rounded-xl border border-orange-200 bg-orange-50 p-3 dark:border-orange-400/20 dark:bg-orange-400/10"><div className="text-xs font-bold text-orange-700 dark:text-orange-200">合规提醒</div><ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-orange-700 dark:text-orange-300">{result.complianceWarnings.length ? result.complianceWarnings.map((item) => <li key={item}>{item}</li>) : <li>无</li>}</ul></div></div>}
           </div>}
         </section>

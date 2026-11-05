@@ -292,6 +292,8 @@ export interface TaskRecord {
   finishedAt: number | null
   /** 总耗时毫秒 */
   elapsed: number | null
+  /** 客户端结果图片下载计时；完成时间匹配才用于当前任务，避免重试继承旧计时。 */
+  imageTiming?: { completedAt: number; downloadMs: number }
   /** 是否收藏 */
   isFavorite?: boolean
   /** 来源模式：画廊 / Agent */

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
-import { randomBytes } from 'node:crypto'
+import { randomBytes, createHash } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -75,6 +75,23 @@ test('administrator guide requires current role; absent document fails closed', 
   assert.equal((await f.call('/studio-api/admin/docs/guide', { session: admin })).status, 403)
 })
 
+test('active sessions renew silently while invalid and absolute-expired sessions do not', async t => {
+  const f = await fixture(t), session = await f.login('user')
+  const id = createHash('sha256').update(session.cookie.split('=')[1]).digest('hex')
+  const current = f.store.session(id)
+  current.createdAt = Date.now() - 8 * 3600000
+  current.expires = Date.now() + 4 * 3600000
+  f.store.putSession(id, current, current.expires)
+  const response = await f.call('/studio-api/session', { session })
+  assert.equal(response.status, 200)
+  assert.match(response.headers.get('set-cookie'), /HttpOnly; SameSite=Strict; Max-Age=43/)
+  assert.ok(f.store.session(id).expires > Date.now() + 11 * 3600000)
+  current.createdAt = Date.now() - 31 * 86400000
+  f.store.putSession(id, current, current.expires)
+  assert.equal((await f.call('/studio-api/session', { session })).status, 401)
+  assert.equal(f.store.session(id), null)
+})
+
 test('password changes require policy, CSRF, current password and revoke only the user sessions', async t => {
   const f = await fixture(t)
   const user = await f.login('user'), peer = await f.login('user'), admin = await f.login('admin')
@@ -118,6 +135,15 @@ test('assignment privacy, defaults, update and revoke; no upstream wallet mutati
   assert.deepEqual(foreign.profiles, {})
   const edit = await (await f.call(route, { session: admin })).json()
   assert.equal(edit.profiles.image.apiKey, ''); assert.equal(edit.profiles.image.hasKey, true)
+  const revealRoute = `${route}/${edit.managedProfiles[0].id}/key`
+  const revealBody = { version: edit.version }
+  assert.equal((await f.call(revealRoute, { method: 'POST', body: revealBody })).status, 401)
+  assert.equal((await f.call(revealRoute, { session: user, method: 'POST', body: revealBody })).status, 403)
+  assert.equal((await f.call(revealRoute, { session: admin, method: 'POST', body: revealBody, headers: { 'X-Studio-CSRF': 'bad' } })).status, 403)
+  assert.equal((await f.call(revealRoute, { session: admin, method: 'POST', body: { version: -1 } })).status, 400)
+  const revealed = await f.call(revealRoute, { session: admin, method: 'POST', body: revealBody })
+  assert.equal(revealed.status, 200); assert.equal((await revealed.json()).apiKey, profile.apiKey)
+  assert.equal(revealed.headers.get('cache-control'), 'no-store')
   assert.equal(f.users.get(2).quota, 2000); assert.equal(f.calls.length, 0)
   await f.call(route, { session: admin, method: 'PUT', body: { profiles: {} } })
   assert.deepEqual((await (await f.call('/studio-api/me/connections', { session: user })).json()).profiles, {})

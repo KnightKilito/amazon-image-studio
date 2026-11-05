@@ -91,6 +91,7 @@ describe('callImageApi', () => {
     }))
     const result = await resultPromise
     expect(result.rawImageUrls).toEqual([imageUrl])
+    expect(result.downloadElapsedMs).toBeGreaterThan(0)
     expect(result.images[0]).toMatch(/^data:image\/png;base64,/)
   })
 
@@ -882,6 +883,7 @@ describe('callImageApi', () => {
 
     await expect(promise).resolves.toEqual({
       images: ['data:image/jpeg;base64,aW1hZ2U='],
+      downloadElapsedMs: 0,
     })
     expect(fetchMock).toHaveBeenCalledTimes(3)
   })
@@ -958,6 +960,7 @@ describe('callImageApi', () => {
 
     await expect(promise).resolves.toEqual({
       images: ['data:image/jpeg;base64,aW1hZ2U='],
+      downloadElapsedMs: 0,
     })
   })
 })

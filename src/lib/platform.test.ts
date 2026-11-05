@@ -7,6 +7,7 @@ import { DEFAULT_PARAMS } from '../types'
 import { summarizePersonalKnowledge } from './personalKnowledgeApi'
 import { callAgentConversationTitleApi } from './agentApi'
 import { getPlatformModelOptions } from './platform'
+import { platformRequest, refreshConnections } from './platform'
 
 const assigned = createDefaultOpenAIProfile({ id: 'assigned-image', baseUrl: 'https://relay.example/v1', apiKey: 'assigned-private-key', model: 'image-test', apiMode: 'images' })
 const config: Connections = { profiles: { image: assigned, planner: { ...assigned, id: 'assigned-planner', model: 'text-test', apiMode: 'chat' } }, version: 3,
@@ -15,6 +16,22 @@ const initial = { enabled: true, user: { id: 7, username: 'user', displayName: '
 const imageResult = () => new Response(JSON.stringify({ data: [{ b64_json: 'aW1hZ2U=' }] }), { headers: { 'Content-Type': 'application/json' } })
 
 describe('platform routing boundaries', () => {
+  it('shares overlapping background refreshes instead of refreshing credentials twice', async () => {
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async url => new Response(JSON.stringify(String(url).endsWith('/session') ? { user: initial.user, csrf: 'renewed' } : config)))
+    await Promise.all([refreshConnections(), refreshConnections()])
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(getPlatformState().csrf).toBe('renewed')
+  })
+  it('does not sign out or reload for a configuration version conflict', async () => {
+    const reload = vi.fn()
+    vi.stubGlobal('window', { location: { reload } })
+    try {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ error: '配置已被其他操作修改，请重新加载预览' }), { status: 409 }))
+      await expect(platformRequest('/studio-api/admin/users/7/connections')).rejects.toMatchObject({ status: 409 })
+      expect(getPlatformState().user?.id).toBe(7)
+      expect(reload).not.toHaveBeenCalled()
+    } finally { vi.unstubAllGlobals() }
+  })
   it('offers assigned and default models even without global model lists, separating purposes', () => {
     setPlatformStateForTests(initial)
     expect(getPlatformModelOptions('image', 'my-image')).toEqual(['image-test', 'my-image'])

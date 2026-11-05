@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import { getPlatformState, subscribePlatform, getPlatformAccess, platformRequest, refreshConnections, logoutPlatform, type PlatformUser, type Purpose, type RoutePolicy } from '../lib/platform'
 import type { AdminAccessSettings, ApiProfile } from '../types'
 import { createDefaultOpenAIProfile } from '../lib/apiProfiles'
@@ -9,6 +9,7 @@ import { useStore } from '../store'
 import { validateManagedProfileDrafts } from '../lib/managedProfileValidation'
 import AdminUserTable from './AdminUserTable'
 import ChangePasswordForm from './ChangePasswordForm'
+import UserConfigurationDialog from './UserConfigurationDialog'
 
 interface Wallet { balance: number; currency: string; logs: Array<{ id: number; time: number; model: string; amount: number }> }
 export function AccountSettings() {
@@ -39,7 +40,7 @@ export function AdministratorSettings() {
   const [error, setError] = useState(''), [notice, setNotice] = useState(''), [busy, setBusy] = useState(false)
   const [selectedUser, setSelectedUser] = useState<PlatformUser | null>(null), [tableRevision, setTableRevision] = useState(0)
   const [savedDraft, setSavedDraft] = useState('[]')
-  const editorHeading = useRef<HTMLDivElement>(null)
+  const [editorOpen, setEditorOpen] = useState(false)
   const [target, setTarget] = useState(''), [loaded, setLoaded] = useState(''), [version, setVersion] = useState(0)
   const [profiles, setProfiles] = useState<ManagedDraft[]>([]), [editing, setEditing] = useState('')
   const [assignmentResult, setAssignmentResult] = useState<{ kind: 'error' | 'success'; text: string } | null>(null)
@@ -48,7 +49,6 @@ export function AdministratorSettings() {
   const admin = (platform.user?.role || 0) >= 10
   const editAccess = (patch: Partial<AdminAccessSettings>) => setAccess(current => ({ ...current, ...patch }))
   const run = async (work: () => Promise<void>) => { setBusy(true); setError(''); setNotice(''); try { await work() } catch(e) { setError(e instanceof Error ? e.message : '操作失败') } finally { setBusy(false) } }
-  useEffect(() => { if (loaded) editorHeading.current?.scrollIntoView({ block: 'start', behavior: 'auto' }) }, [loaded, editing])
   if (!admin) return null
   const edited = profiles.find(p => p.id === editing)
   const newProfile = (purpose: Purpose) => {
@@ -61,6 +61,7 @@ export function AdministratorSettings() {
     void run(async () => {
       const data = await platformRequest<{ managedProfiles: ManagedDraft[]; version: number }>(`/studio-api/admin/users/${user.id}/connections`)
       setAssignmentResult(null); setSelectedUser(user); setTarget(String(user.id)); setLoaded(String(user.id)); setVersion(data.version)
+      setEditorOpen(true)
       setSavedDraft(JSON.stringify(data.managedProfiles))
       const existing = data.managedProfiles.find(p => p.purpose === purpose && p.isDefault) || data.managedProfiles.find(p => p.purpose === purpose)
       if (existing) { setProfiles(data.managedProfiles); setEditing(existing.id) }
@@ -104,6 +105,11 @@ export function AdministratorSettings() {
     })
     return true
   }
+  const closeEditor = () => {
+    if (busy) return
+    if (JSON.stringify(profiles) !== savedDraft && !window.confirm('配置尚未保存，确定放弃修改并关闭？')) return
+    setEditorOpen(false); setLoaded(''); setProfiles([]); setSavedDraft('[]'); setEditing(''); setAssignmentResult(null)
+  }
   const permissionFields: Array<[keyof AdminAccessSettings, string]> = [
     ['allowGuestEditApiUrl', '允许普通用户修改 API 请求地址'], ['allowGuestViewApiUrl', '允许普通用户查看 API 请求地址'],
     ['allowGuestCreateApiProfile', '允许普通用户创建新 API 配置'], ['allowGuestEditApiProvider', '允许普通用户修改服务商类型'], ['allowGuestCreateCustomProvider', '允许普通用户创建自定义服务商'],
@@ -131,19 +137,17 @@ export function AdministratorSettings() {
     <fieldset disabled={busy} className={`${card} min-w-0 space-y-4`} onChange={() => setAssignmentResult(null)}><h3 className="text-sm font-semibold text-gray-800 dark:text-gray-100">给用户分配配置</h3><p className="text-xs text-gray-400">账户创建、禁用和人工加款仍在自己的 New API 管理端操作。每种用途可分配多份配置，保存后自动出现在用户的 API 配置列表。保存会提交该用户的全部配置，请确保每份配置均已填完整。</p>
       <AdminUserTable selectedId={target} busy={busy} revision={tableRevision} onEdit={editUser} onRefresh={refreshUserTable} />
       {error && <p role="alert" className="text-sm text-red-500">{error}</p>}
-      {loaded && loaded === target && <>
-        <div ref={editorHeading} className="scroll-mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-blue-50/70 px-4 py-3 dark:bg-blue-500/10"><div><p className="text-sm font-semibold text-blue-700 dark:text-blue-200">正在编辑 · {selectedUser?.displayName || selectedUser?.username}</p><p className="mt-1 text-xs text-blue-500">@{selectedUser?.username} · 用户 #{target}</p></div><span className="text-xs text-blue-500">{JSON.stringify(profiles) !== savedDraft ? '有未保存的修改' : '已与后台同步'}</span></div>
+      {editorOpen && loaded === target && <UserConfigurationDialog title={`用户配置 · ${selectedUser?.displayName || selectedUser?.username}`} subtitle={`@${selectedUser?.username} · 用户 #${target} · ${JSON.stringify(profiles) !== savedDraft ? '有未保存的修改' : '已与后台同步'}`} busy={busy} onClose={closeEditor} footer={<div className="space-y-3">
+          {assignmentResult && <p role={assignmentResult.kind === 'error' ? 'alert' : 'status'} className={`rounded-xl p-3 text-sm leading-relaxed ${assignmentResult.kind === 'error' ? 'bg-red-50 text-red-600 dark:bg-red-500/10 dark:text-red-300' : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300'}`}>{assignmentResult.text}</p>}
+          <div className="flex flex-wrap justify-end gap-2"><button type="button" disabled={busy} className={button} onClick={refreshUserTable}>刷新当前配置</button><button type="button" disabled={busy} className={button} onClick={closeEditor}>关闭</button><button type="button" disabled={busy} aria-busy={savingProfiles} className={primary} onClick={() => void saveProfiles()}>{savingProfiles ? '正在保存…' : '保存用户配置'}</button></div>
+        </div>}>
         <div className="flex flex-wrap gap-2"><button className={button} onClick={() => newProfile('image')}>新增生图配置</button><button className={button} onClick={() => newProfile('planner')}>新增策划配置</button></div>
         {!!profiles.length && <Select ariaLabel="编辑已分配配置" className={input} value={editing} onChange={value => setEditing(String(value))} options={profiles.map(p => ({ label: `${p.purpose === 'image' ? '生图' : '策划'} · ${p.name}${p.isDefault ? ' · 默认' : ''}`, value: p.id }))} />}
         {edited && <div className="rounded-2xl bg-gray-50/60 p-4 dark:bg-white/[0.02]">
           <div className="flex items-center justify-between gap-3"><Checkbox label="作为此用途的初始默认配置" checked={!!edited.isDefault} onChange={value => setProfiles(profiles.map(p => p.purpose === edited.purpose ? { ...p, isDefault: p.id === edited.id ? value : false } : p))} /><button className="text-xs text-red-500" onClick={() => { setProfiles(profiles.filter(p => p.id !== edited.id)); setEditing(profiles.find(p => p.id !== edited.id)?.id || '') }}>撤销这份配置</button></div>
-          <ApiProfileEditor key={edited.id} profile={edited} purpose={edited.purpose!} existingKey={edited.hasKey} modelOptions={edited.purpose === 'image' ? access.modelIds : access.plannerModelIds} onChange={patch => setProfiles(profiles.map(p => p.id === edited.id ? { ...p, ...patch } : p))} />
+          <ApiProfileEditor key={`${target}:${edited.id}:${version}`} profile={edited} purpose={edited.purpose!} existingKey={edited.hasKey} onRevealKey={async () => { const data = await platformRequest<{ apiKey: string }>(`/studio-api/admin/users/${target}/connections/${edited.id}/key`, { method: 'POST', body: JSON.stringify({ version }) }); return data.apiKey }} modelOptions={edited.purpose === 'image' ? access.modelIds : access.plannerModelIds} onChange={patch => setProfiles(profiles.map(p => p.id === edited.id ? { ...p, ...patch } : p))} />
         </div>}
-        <div className="space-y-3">
-          <button type="button" disabled={busy} aria-busy={savingProfiles} className={primary} onClick={() => void saveProfiles()}>{savingProfiles ? '正在保存…' : '保存用户配置'}</button>
-          {assignmentResult && <p role={assignmentResult.kind === 'error' ? 'alert' : 'status'} className={`rounded-xl p-3 text-sm leading-relaxed ${assignmentResult.kind === 'error' ? 'bg-red-50 text-red-600 dark:bg-red-500/10 dark:text-red-300' : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300'}`}>{assignmentResult.text}</p>}
-        </div>
-      </>}
+      </UserConfigurationDialog>}
     </fieldset>
     <section className={`${card} space-y-4`}><h3 className="text-sm font-semibold text-gray-800 dark:text-gray-100">批量更换管理员配置的中转站</h3><p className="text-xs leading-relaxed text-gray-400">只更新所选管理员配置，不修改用户自定义配置。每行填写独立的新 Key，预览后再提交；缺少 Key 或版本冲突会整批拒绝。</p>
       <div className="flex flex-wrap gap-2"><Select ariaLabel="批量用途" className={input} value={bulkKind} options={[{ label: '生图配置', value: 'image' }, { label: '策划配置', value: 'planner' }]} onChange={value => { setBulkKind(value); setRows([]); setPreview(false) }} /><button className={button} disabled={busy} onClick={() => void run(async () => { const data = await platformRequest<{rows: BulkRow[]}>('/studio-api/admin/connections'); setRows(data.rows.filter(r => r.purpose === bulkKind).map(r => ({ ...r, selected: true, apiKey: '' }))); setBulkUrl(bulkKind === 'image' ? access.unifiedGuestImageApiUrl : access.unifiedGuestPlannerApiUrl); setPreview(false) })}>加载受影响配置</button></div>

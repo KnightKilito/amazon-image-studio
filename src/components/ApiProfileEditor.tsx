@@ -3,6 +3,7 @@ import type { ApiProfile, CustomProviderDefinition } from '../types'
 import { normalizeCustomProviderDefinition, switchApiProfileProvider } from '../lib/apiProfiles'
 import Select from './Select'
 import ModelIdInput from './ModelIdInput'
+import ApiKeyInput from './ApiKeyInput'
 
 export const SETTINGS_INPUT = 'w-full rounded-xl border border-gray-200/70 bg-white/70 px-3 py-2.5 text-sm text-gray-700 outline-none transition focus:border-blue-300 focus:ring-2 focus:ring-blue-100 disabled:cursor-not-allowed disabled:opacity-60 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-gray-200 dark:focus:ring-blue-500/20'
 export const SETTINGS_CARD = 'rounded-2xl border border-gray-200/70 bg-white/60 p-4 dark:border-white/[0.08] dark:bg-white/[0.03]'
@@ -15,14 +16,14 @@ export interface EditorPermissions { hideConnection?: boolean; showUrl?: boolean
 interface Props {
   profile: ApiProfile; purpose: 'image' | 'planner'; onChange: (patch: Partial<ApiProfile>, commit?: boolean) => void
   modelOptions: string[]; permissions?: EditorPermissions; existingKey?: boolean
+  onRevealKey?: () => Promise<string>
   providerOptions?: Array<{ label: string; value: string | number; variant?: 'action' | 'danger' }>
   onProviderChange?: (value: string) => void; onProviderReorder?: (source: string | number, target: string | number, position: 'before' | 'after' | null) => void; legacyProxy?: boolean
 }
 const template: CustomProviderDefinition = { id: 'custom-http', name: '自定义服务商', template: 'http-image', submit: { path: 'images/generations', method: 'POST', contentType: 'json', body: { model: '$profile.model', prompt: '$prompt', size: '$params.size', n: '$params.n' }, result: { imageUrlPaths: ['data.*.url'], b64JsonPaths: ['data.*.b64_json'] } } }
 
 /** The same controlled editor is used for personal profiles and administrator assignments. */
-export default function ApiProfileEditor({ profile: p, purpose, onChange, modelOptions, permissions = {}, existingKey, providerOptions, onProviderChange, onProviderReorder, legacyProxy }: Props) {
-  const [visibleKey, setVisibleKey] = useState(false)
+export default function ApiProfileEditor({ profile: p, purpose, onChange, modelOptions, permissions = {}, existingKey, onRevealKey, providerOptions, onProviderChange, onProviderReorder, legacyProxy }: Props) {
   const [manifest, setManifest] = useState<string | null>(null)
   const [error, setError] = useState('')
   const hidden = !!permissions.hideConnection
@@ -38,7 +39,7 @@ export default function ApiProfileEditor({ profile: p, purpose, onChange, modelO
       }} /></div>
       {p.customProvider && permissions.createProvider !== false && <button type="button" className={SETTINGS_BUTTON} onClick={() => setManifest(JSON.stringify(p.customProvider, null, 2))}>编辑自定义服务商接口映射</button>}
       {permissions.showUrl !== false && <label className="block"><span className="mb-1.5 block text-xs font-medium text-gray-600 dark:text-gray-300">API URL</span><input aria-label="API URL" className={SETTINGS_INPUT} value={p.baseUrl} disabled={permissions.editUrl === false} placeholder="https://relay.example/v1" onChange={e => onChange({ baseUrl: e.target.value })} onBlur={e => patch({ baseUrl: e.target.value.trim() })} /></label>}
-      <label className="block"><span className="mb-1.5 block text-xs font-medium text-gray-600 dark:text-gray-300">API Key</span><div className="relative"><input aria-label="API Key" className={`${SETTINGS_INPUT} pr-14`} type={visibleKey ? 'text' : 'password'} value={p.apiKey} disabled={permissions.editKey === false} autoComplete="new-password" placeholder={existingKey ? '已保存，留空保留；更换地址或服务商须填写新 Key' : 'sk-...'} onChange={e => onChange({ apiKey: e.target.value })} onBlur={e => patch({ apiKey: e.target.value.trim() })} /><button type="button" disabled={permissions.editKey === false} className="absolute right-3 top-3 text-xs text-gray-400 hover:text-blue-500" onClick={() => setVisibleKey(!visibleKey)}>{visibleKey ? '隐藏' : '显示'}</button></div></label>
+      <label className="block"><span className="mb-1.5 block text-xs font-medium text-gray-600 dark:text-gray-300">API Key</span><ApiKeyInput value={p.apiKey} existing={existingKey} disabled={permissions.editKey === false} className={SETTINGS_INPUT} onChange={apiKey => onChange({ apiKey })} onCommit={apiKey => patch({ apiKey })} onReveal={onRevealKey} /></label>
     </>}
     {hidden && <p className="text-xs leading-relaxed text-gray-500 dark:text-gray-400">{p.source === 'site' ? '通过本站提供服务，使用后扣本站余额。' : '连接由管理员维护，不能修改或导出连接信息。'}模型与下方高级设置可自行调整。</p>}
     <ModelIdInput label={purpose === 'image' ? '图片模型' : '策划模型'} value={p.model} options={modelOptions} placeholder="选择推荐模型或手动填写模型 ID" onChange={model => onChange({ model })} onCommit={model => patch({ model })} />

@@ -314,6 +314,7 @@ const normalizeDraftSettings = (value: Partial<AppSettings> | unknown) =>
 type ProfilePurpose = 'image' | 'planner'
 
 export default function SettingsModal() {
+  const [settingsExpanded, setSettingsExpanded] = useState(false)
   const showSettings = useStore((s) => s.showSettings)
   const settingsTabRequest = useStore((s) => s.settingsTabRequest)
   const setShowSettings = useStore((s) => s.setShowSettings)
@@ -326,7 +327,8 @@ export default function SettingsModal() {
   const storedAdminAccess = useStore((s) => s.adminAccess)
   const platformSnapshot = useSyncExternalStore(subscribePlatform, getPlatformState)
   const adminAccess = platformSnapshot.enabled ? getPlatformAccess() : storedAdminAccess
-  const isAdminAuthenticated = useStore((s) => s.isAdminAuthenticated)
+  const storedAdminAuthenticated = useStore((s) => s.isAdminAuthenticated)
+  const isAdminAuthenticated = platformSnapshot.enabled ? (platformSnapshot.user?.role ?? 0) >= 10 : storedAdminAuthenticated
   const importInputRef = useRef<HTMLInputElement>(null)
   const profileMenuRef = useRef<HTMLDivElement>(null)
   const profileMenuTriggerRef = useRef<HTMLButtonElement>(null)
@@ -520,6 +522,7 @@ export default function SettingsModal() {
 
   useEffect(() => {
     if (!showSettings) {
+      setSettingsExpanded(false)
       wasSettingsOpenRef.current = false
       return
     }
@@ -1381,14 +1384,15 @@ export default function SettingsModal() {
   }
 
   return (
-        <div data-no-drag-select className="fixed inset-0 z-[70] flex items-center justify-center p-4">
+        <div data-no-drag-select className={`fixed inset-0 z-[70] flex items-center justify-center ${settingsExpanded ? 'w-screen p-0' : 'p-4'}`}>
       <div
         className="absolute inset-0 bg-black/30 backdrop-blur-sm animate-overlay-in"
         onClick={handleClose}
       />
       <div
         ref={settingsScrollBoundaryRef}
-        className="relative z-10 w-full max-w-7xl rounded-3xl border border-white/50 bg-white/95 shadow-2xl ring-1 ring-black/5 animate-modal-in dark:border-white/[0.08] dark:bg-gray-900/95 dark:ring-white/10 flex h-[88vh] sm:h-[680px] flex-col overflow-hidden"
+        data-testid="settings-window"
+        className={`relative z-10 w-full border border-white/50 bg-white/95 shadow-2xl ring-1 ring-black/5 dark:border-white/[0.08] dark:bg-gray-900/95 dark:ring-white/10 flex flex-col overflow-hidden ${settingsExpanded ? 'h-[100dvh] max-w-none rounded-none' : 'max-w-7xl rounded-3xl h-[88vh] sm:h-[680px] max-h-[calc(100dvh-2rem)] animate-modal-in'}`}
       >
         {/* Header */}
         <div className="flex items-center justify-between shrink-0 p-5 border-b border-gray-100 dark:border-white/[0.08]">
@@ -1401,6 +1405,9 @@ export default function SettingsModal() {
           </h3>
           <div className="flex items-center gap-3">
             <span className="text-sm text-gray-400 dark:text-gray-500 font-mono select-none">v{__APP_VERSION__}</span>
+            <button type="button" onClick={() => setSettingsExpanded(value => !value)} aria-label={settingsExpanded ? '还原设置窗口' : '全屏设置窗口'} title={settingsExpanded ? '还原窗口' : '铺满页面'} aria-pressed={settingsExpanded} className="rounded-full p-1 text-gray-400 transition hover:bg-gray-100 hover:text-gray-600 dark:hover:bg-white/[0.06] dark:hover:text-gray-200">
+              <svg aria-hidden="true" className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={settingsExpanded ? 'M9 3v6H3m18 0h-6V3M3 15h6v6m6 0v-6h6' : 'M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5'} /></svg>
+            </button>
             <button
               onClick={handleClose}
               className="rounded-full p-1 text-gray-400 transition hover:bg-gray-100 hover:text-gray-600 dark:hover:bg-white/[0.06] dark:hover:text-gray-200"

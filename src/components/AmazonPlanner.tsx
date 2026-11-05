@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type MouseEvent as ReactMouseEvent } from 'react'
+import { useListingHomeTransfer } from '../lib/listingCopyActions'
 import { addImageFromFile, applyGuestUnifiedApiUrl, deleteImageIfUnreferenced, ensureImageCached, generatePlannerStyleReferenceImage, submitTask, useStore } from '../store'
 import { getActiveApiProfile, getAmazonPlannerProfile, isOfficialDeepSeekPlannerProfile, validateApiProfile } from '../lib/apiProfiles'
 import {
@@ -415,7 +416,8 @@ export default function AmazonPlanner() {
   const [draft, setDraft] = useState<AmazonPromptDraft>(DEFAULT_AMAZON_PROMPT_DRAFT)
   const [resolution, setResolution] = useState<'2k' | '4k'>('2k')
   const [showListingSizePicker, setShowListingSizePicker] = useState(false)
-  const [listingImageCount, setListingImageCount] = useState(DEFAULT_LISTING_IMAGE_COUNT)
+  const listingImageCount = useStore(s => s.amazonPlannerListingImageCount)
+  const setListingImageCount = useStore(s => s.setAmazonPlannerListingImageCount)
   const [marketplace, setMarketplace] = useState<AmazonMarketplace>(DEFAULT_AMAZON_MARKETPLACE)
   const [plannerMode, setPlannerMode] = useState<AmazonPlannerMode>('listing')
   const [aPlusType, setAPlusType] = useState<APlusContentType>('standard-large')
@@ -433,7 +435,8 @@ export default function AmazonPlanner() {
   })
   const [selectedStylePresetId, setSelectedStylePresetId] = useState<string | null>(DEFAULT_STYLE_PRESET_ID)
   const [selectedStyleReference, setSelectedStyleReference] = useState<SelectedStyleReference | null>(null)
-  const [visualStyleMode, setVisualStyleMode] = useState<AmazonVisualStyleMode>('builtin')
+  const visualStyleMode = useStore(s => s.amazonPlannerVisualStyleMode)
+  const setVisualStyleMode = useStore(s => s.setAmazonPlannerVisualStyleMode)
   const [aiVisualStyle, setAiVisualStyle] = useState<AmazonAiVisualStyle | null>(null)
   const [aiStyleReference, setAiStyleReference] = useState<SelectedStyleReference | null>(null)
   const [isGeneratingAiStyleImage, setIsGeneratingAiStyleImage] = useState(false)
@@ -462,6 +465,14 @@ export default function AmazonPlanner() {
     if (plannerHistoryPage !== pagedPlannerHistory.currentPage) setPlannerHistoryPage(pagedPlannerHistory.currentPage)
   }, [plannerHistoryPage, pagedPlannerHistory.currentPage])
   const [isPlanning, setIsPlanning] = useState(false)
+  const listingTransfer = useListingHomeTransfer(state => state.pending)
+  useEffect(() => { useListingHomeTransfer.setState({ planning: isPlanning }); return () => { useListingHomeTransfer.setState({ planning: false }) } }, [isPlanning])
+  useEffect(() => {
+    if (!listingTransfer || isPlanning) return
+    setListingText(listingTransfer.text)
+    setDraft(current => ({ ...current, productTitle: listingTransfer.title, sellingPoints: listingTransfer.bullets }))
+    useListingHomeTransfer.setState({ pending: null })
+  }, [listingTransfer, isPlanning])
   const [plannerError, setPlannerError] = useState('')
   const [showPlannerRunDetails, setShowPlannerRunDetails] = useState(false)
   const [plannerRun, setPlannerRun] = useState<{
@@ -523,6 +534,9 @@ export default function AmazonPlanner() {
   const customStyleReferences = settings.customStyleReferences ?? []
   const selectedStylePreset = getStylePresetById(selectedStylePresetId)
   const selectedStyleImage = visualStyleMode === 'ai' ? aiStyleReference : selectedStyleReference
+  useEffect(() => {
+    if (selectedStyleImage?.imageId && selectedStyleImage.dataUrl) setStyleReferenceImageIfEmpty({ id: selectedStyleImage.imageId, dataUrl: selectedStyleImage.dataUrl })
+  }, [selectedStyleImage?.imageId, visualStyleMode, setStyleReferenceImageIfEmpty])
   const selectedStyleLabel = visualStyleMode === 'ai'
     ? aiVisualStyle?.name ?? aiStyleReference?.label ?? ''
     : selectedStyleReference?.label ?? selectedStylePreset?.label ?? ''
@@ -994,6 +1008,7 @@ export default function AmazonPlanner() {
       showToast('当前策划没有可生成的 AI 视觉方向', 'error')
       return null
     }
+    const previousStyleId = useStore.getState().styleReferenceImage?.id ?? null
 
     aiStyleAbortControllerRef.current?.abort()
     const controller = new AbortController()
@@ -1023,7 +1038,7 @@ export default function AmazonPlanner() {
         palette: style.palette,
       }
       setAiStyleReference(reference)
-      setStyleReferenceImageIfEmpty({ id: image.id, dataUrl: image.dataUrl })
+      if (useStore.getState().amazonPlannerVisualStyleMode === 'ai' && (useStore.getState().styleReferenceImage?.id ?? null) === previousStyleId) setStyleReferenceImage({ id: image.id, dataUrl: image.dataUrl })
 
       if (baseSession) {
         const nextSession: AmazonPlannerSession = {
@@ -1091,6 +1106,7 @@ export default function AmazonPlanner() {
   }
 
   const selectStylePreset = async (presetId: string, options: { silent?: boolean; persist?: boolean } = {}) => {
+    const previousStyleId = useStore.getState().styleReferenceImage?.id ?? null
     const preset = getStylePresetById(presetId)
     if (!preset) {
       showToast('预设风格不存在', 'error')
@@ -1117,6 +1133,7 @@ export default function AmazonPlanner() {
         palette: preset.palette,
       }
       setSelectedStyleReference(reference)
+      if (useStore.getState().amazonPlannerVisualStyleMode === 'builtin' && (useStore.getState().styleReferenceImage?.id ?? null) === previousStyleId) setStyleReferenceImage({ id: result.imageId, dataUrl: result.dataUrl })
       if (options.persist !== false) {
         await savePlannerSession({
           selectedStylePresetId: preset.id,
@@ -1149,6 +1166,7 @@ export default function AmazonPlanner() {
     customStyle: CustomStyleReference,
     options: { silent?: boolean; persist?: boolean } = {},
   ) => {
+    const previousStyleId = useStore.getState().styleReferenceImage?.id ?? null
     setIsLoadingStylePreset(true)
     setStyleError('')
     try {
@@ -1185,6 +1203,7 @@ export default function AmazonPlanner() {
       }
       setSelectedStylePresetId(normalizedCustomStyle.basePresetId ?? null)
       setSelectedStyleReference(reference)
+      if (useStore.getState().amazonPlannerVisualStyleMode === 'builtin' && (useStore.getState().styleReferenceImage?.id ?? null) === previousStyleId) setStyleReferenceImage({ id: imageId, dataUrl })
       setCustomStyleImageDataUrls((current) => ({ ...current, [normalizedCustomStyle.id]: dataUrl }))
       if (options.persist !== false) {
         await savePlannerSession({
@@ -1552,6 +1571,7 @@ export default function AmazonPlanner() {
     setStylePreview(null)
     setStyleError('')
     if (mode === 'ai') {
+      if (aiStyleReference?.imageId) setStyleReferenceImage({ id: aiStyleReference.imageId, dataUrl: aiStyleReference.dataUrl })
       updateCurrentPlannerSession({
         visualStyleMode: 'ai',
         aiVisualStyle,
@@ -1569,6 +1589,7 @@ export default function AmazonPlanner() {
     setIsGeneratingAiStyleImage(false)
 
     const applyBuiltinReference = (reference: SelectedStyleReference | null) => {
+      if (reference?.imageId) setStyleReferenceImage({ id: reference.imageId, dataUrl: reference.dataUrl })
       updateCurrentPlannerSession({
         visualStyleMode: 'builtin',
         selectedStylePresetId: reference?.presetId ?? selectedStylePresetId ?? DEFAULT_STYLE_PRESET_ID,
@@ -1802,14 +1823,12 @@ export default function AmazonPlanner() {
   const clearListingPlan = () => {
     clearPlannerResults({ notify: false })
     setListingText('')
-    setListingImageCount(DEFAULT_LISTING_IMAGE_COUNT)
     setAPlusModuleSpecsByType({})
     setAPlusLayoutStates(normalizeAPlusLayoutStates())
     setPremiumBrandStoryEnabled(false)
     setPremiumBrandStoryCardCount(DEFAULT_BRAND_STORY_CARD_COUNT)
     setStandaloneBrandStoryCardCount(DEFAULT_BRAND_STORY_CARD_COUNT)
     setSelectedStylePresetId(DEFAULT_STYLE_PRESET_ID)
-    setVisualStyleMode('builtin')
     setStyleDensityMode('rich')
   }
 
@@ -2884,23 +2903,18 @@ export default function AmazonPlanner() {
                           </div>
                         )}
                       </div>
-                      <div className="mt-4 grid gap-3 sm:grid-cols-2">
-                        <div className="min-w-0 rounded-lg bg-gray-50 p-3 dark:bg-white/[0.04]">
-                          <div className="text-[10px] font-bold uppercase text-gray-400">视觉方向</div>
-                          <div className="mt-1 break-words text-xs leading-relaxed text-gray-700 dark:text-gray-300">{aiVisualStyle.artDirection}</div>
-                        </div>
-                        <div className="min-w-0 rounded-lg bg-gray-50 p-3 dark:bg-white/[0.04]">
-                          <div className="text-[10px] font-bold uppercase text-gray-400">场景策略</div>
-                          <div className="mt-1 break-words text-xs leading-relaxed text-gray-700 dark:text-gray-300">{aiVisualStyle.sceneStrategy}</div>
-                        </div>
-                        <div className="min-w-0 rounded-lg bg-gray-50 p-3 dark:bg-white/[0.04]">
-                          <div className="text-[10px] font-bold uppercase text-gray-400">光线与材质</div>
-                          <div className="mt-1 break-words text-xs leading-relaxed text-gray-700 dark:text-gray-300">{aiVisualStyle.lighting} · {aiVisualStyle.materials}</div>
-                        </div>
-                        <div className="min-w-0 rounded-lg bg-gray-50 p-3 dark:bg-white/[0.04]">
-                          <div className="text-[10px] font-bold uppercase text-gray-400">排版与构图</div>
-                          <div className="mt-1 break-words text-xs leading-relaxed text-gray-700 dark:text-gray-300">{aiVisualStyle.typography} · {aiVisualStyle.composition}</div>
-                        </div>
+                      <div className="mt-4 grid items-start gap-3 sm:grid-cols-2">
+                        {[
+                          ['视觉方向', aiVisualStyle.artDirection],
+                          ['场景策略', aiVisualStyle.sceneStrategy],
+                          ['光线与材质', `${aiVisualStyle.lighting} · ${aiVisualStyle.materials}`],
+                          ['排版与构图', `${aiVisualStyle.typography} · ${aiVisualStyle.composition}`],
+                        ].map(([label, content]) => <details key={`${label}:${content}`} className="group min-w-0 rounded-lg bg-gray-50 dark:bg-white/[0.04]">
+                          <summary className="flex cursor-pointer list-none items-center justify-between gap-2 rounded-lg p-3 text-xs font-semibold text-gray-600 outline-none transition hover:bg-gray-100 focus-visible:ring-2 focus-visible:ring-blue-400 dark:text-gray-300 dark:hover:bg-white/[0.04] [&::-webkit-details-marker]:hidden">
+                            <span>{label}</span><span className="flex shrink-0 items-center gap-1 text-[10px] font-normal text-gray-400"><span className="group-open:hidden">查看说明</span><span className="hidden group-open:inline">收起</span><svg aria-hidden="true" className="h-3.5 w-3.5 transition-transform group-open:rotate-180" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><path strokeLinecap="round" strokeLinejoin="round" d="m6 9 6 6 6-6" /></svg></span>
+                          </summary>
+                          <div className="break-words px-3 pb-3 text-xs leading-relaxed text-gray-700 dark:text-gray-300">{content}</div>
+                        </details>)}
                       </div>
                     </div>
                   ) : (

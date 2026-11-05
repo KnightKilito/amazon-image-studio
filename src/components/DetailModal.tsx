@@ -1,5 +1,6 @@
 import { useEffect, useState, useMemo, useRef } from 'react'
 import type { TaskRecord } from '../types'
+import { formatImageTiming } from '../lib/imageTiming'
 import { useStore, getCachedImage, ensureImageCached, reuseConfig, openImageEditor, convertOutputToAPlusFormat, createPremiumAPlusSliceTask, createAPlusUpscaleTask, createAPlusBatchUpscaleTask, getSuggestedAPlusOutputConversionSliceCount, removeTask, updateTaskInStore, showCodexCliPrompt, getCodexCliPromptKey, retryTask, retryTaskImageDownload } from '../store'
 import { useCloseOnEscape } from '../hooks/useCloseOnEscape'
 import { usePreventBackgroundScroll } from '../hooks/usePreventBackgroundScroll'
@@ -1182,7 +1183,14 @@ export default function DetailModal() {
             {/* 时间 */}
             <div className="order-6 text-xs text-gray-400 dark:text-gray-500 mb-4">
               <span>创建于 {formatTime(task.createdAt)}</span>
-              {formatDuration() && <span> · 耗时 {formatDuration()}</span>}
+              <div className="mt-3 grid grid-cols-3 gap-2">
+                {(() => {
+                  const measured = task.status === 'done' && task.imageTiming?.completedAt === task.finishedAt && task.elapsed != null
+                  const download = measured ? Math.min(Math.max(0, task.imageTiming!.downloadMs), Math.max(0, task.elapsed!)) : undefined
+                  return [['总耗时', formatDuration() || '未记录'], ['生图耗时', formatImageTiming(download == null ? undefined : task.elapsed! - download)], ['下载耗时', formatImageTiming(download)]].map(([label, value]) => <div key={label} className="rounded-xl bg-gray-50 p-2.5 dark:bg-white/[0.04]"><div>{label}</div><div className="mt-1 font-mono text-sm font-medium text-gray-700 dark:text-gray-200">{value}</div></div>)
+                })()}
+              </div>
+              <p className="mt-2 text-[10px] leading-relaxed">客户端计时：生图耗时含排队、接口响应及本地处理；下载耗时仅统计结果图片链接的读取，并行下载不重复累计。Base64 随响应返回时无独立下载（00:00）；旧记录及未完成分段计时显示“未记录”。</p>
             </div>
           </div>
 

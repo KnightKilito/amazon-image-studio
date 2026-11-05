@@ -1,4 +1,5 @@
 import type { AppSettings, TaskParams } from '../types'
+import { inheritDownloadTimer, startImageDownload } from './imageTiming'
 
 export const MIME_MAP: Record<string, string> = {
   png: 'image/png',
@@ -25,6 +26,7 @@ export interface CallApiOptions {
 }
 
 export interface CallApiResult {
+  downloadElapsedMs?: number
   /** base64 data URL 列表 */
   images: string[]
   /** API 返回的实际生效参数 */
@@ -77,6 +79,7 @@ export function createLinkedAbortController(timeoutSeconds: number, signal?: Abo
   cleanup: () => void
 } {
   const controller = new AbortController()
+  inheritDownloadTimer(signal, controller.signal)
   let timeoutId: ReturnType<typeof setTimeout> | null = setTimeout(() => {
     controller.abort()
   }, timeoutSeconds * 1000)
@@ -177,6 +180,12 @@ async function probeNoCorsReachability(url: string, timeoutMs = 8000): Promise<'
 }
 
 export async function fetchImageUrlAsDataUrl(url: string, fallbackMime: string, signal?: AbortSignal): Promise<string> {
+  if (isDataUrl(url)) return url
+  const stop = startImageDownload(signal)
+  try { return await fetchImageUrlAsDataUrlUntracked(url, fallbackMime, signal) } finally { stop?.() }
+}
+
+async function fetchImageUrlAsDataUrlUntracked(url: string, fallbackMime: string, signal?: AbortSignal): Promise<string> {
   if (isDataUrl(url)) return url
 
   let response: Response

@@ -5,6 +5,7 @@ import { createDefaultFalProfile, createDefaultOpenAIProfile, DEFAULT_RESPONSES_
 import type { AgentConversation, AmazonPlannerSession, ExportData, ListingCopySession, StoredImage, StoredImageThumbnail, TaskRecord, TextNote } from './types'
 import { getSelectedImageMentionLabel } from './lib/promptImageMentions'
 import { readTextNotes, TEXT_NOTES_STORAGE_KEY } from './lib/textNotes'
+import { getPlatformState, setPlatformStateForTests } from './lib/platform'
 vi.mock('./lib/db', () => {
   const tasks = new Map<string, TaskRecord>()
   const amazonPlannerSessions = new Map<string, AmazonPlannerSession>()
@@ -214,6 +215,35 @@ describe('input image startup hydration', () => {
       id: 'style-new',
       dataUrl: 'data:image/png;base64,new',
     })
+  })
+})
+
+describe('platform role hydration', () => {
+  it('persists and restores planner count/style preferences with safe defaults', () => {
+    const previous = useStore.getState()
+    try {
+      useStore.getState().setAmazonPlannerListingImageCount(10)
+      useStore.getState().setAmazonPlannerVisualStyleMode('ai')
+      const restored = mergePersistedState(getPersistedState(useStore.getState()), useStore.getState())
+      expect(restored.amazonPlannerListingImageCount).toBe(10)
+      expect(restored.amazonPlannerVisualStyleMode).toBe('ai')
+      const legacy = mergePersistedState({}, useStore.getState())
+      expect(legacy.amazonPlannerListingImageCount).toBe(7)
+      expect(legacy.amazonPlannerVisualStyleMode).toBe('builtin')
+    } finally { useStore.setState(previous) }
+  })
+  it.each([
+    { enabled: true, role: 100, cached: false, expected: true },
+    { enabled: true, role: 10, cached: false, expected: true },
+    { enabled: true, role: 1, cached: true, expected: false },
+    { enabled: true, role: null, cached: true, expected: false },
+    { enabled: false, role: null, cached: true, expected: false },
+  ])('uses verified role instead of cached flag: %j', ({ enabled, role, cached, expected }) => {
+    const previous = getPlatformState()
+    try {
+      setPlatformStateForTests({ enabled, user: role === null ? null : { id: 1, username: 'test', displayName: 'test', role }, connections: null, csrf: '', selections: {} })
+      expect(mergePersistedState({ isAdminAuthenticated: cached, settings: {} }, useStore.getState()).isAdminAuthenticated).toBe(expected)
+    } finally { setPlatformStateForTests(previous) }
   })
 })
 

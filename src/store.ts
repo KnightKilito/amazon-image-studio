@@ -2,6 +2,9 @@ import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import { accountStorageKey, getPlatformState, displayProfile, assignedProfiles, runtimeProvider } from './lib/platform'
 import { normalizeListingImageCount } from './lib/listingPlanner'
+import { archiveDate, taskExportCategory, CLEAR_HISTORY, type HistoryKind, type ExportCategory } from './lib/exportSelection'
+import { deleteAmazonPlannerSession, deleteListingCopySession } from './lib/db'
+import { readImageStorageSizes } from './lib/db'
 import type {
   AgentConversation,
   AgentMessage,
@@ -3201,6 +3204,8 @@ function addAgentReferencedImageIds(target: Set<string>, conversations = useStor
       if (round.maskImageId) target.add(round.maskImageId)
     }
     for (const message of conversation.messages) {
+      for (const id of message.inputImageIds ?? []) target.add(id)
+      if (message.maskTargetImageId) target.add(message.maskTargetImageId)
       if (message.maskImageId) target.add(message.maskImageId)
     }
   }
@@ -3217,6 +3222,7 @@ function addInputDraftReferencedImageIds(target: Set<string>, draft: AgentInputD
 }
 
 function addTaskReferencedImageIds(target: Set<string>, task: TaskRecord) {
+  if (task.category?.styleReferenceImageId) target.add(task.category.styleReferenceImageId)
   for (const id of task.inputImageIds || []) target.add(id)
   if (task.maskImageId) target.add(task.maskImageId)
   for (const id of task.outputImages || []) target.add(id)
@@ -5540,13 +5546,71 @@ export async function removeTask(task: TaskRecord) {
 
 /** 清空数据选项 */
 export interface ClearOptions {
+  histories?: HistoryKind[]
   clearConfig?: boolean
   clearTasks?: boolean
 }
 
 /** 清空数据 */
+export async function buildClearEstimate() {
+  const [tasks, plans, copies, sizes] = await Promise.all([getAllTasks(),getAllAmazonPlannerSessions(),getAllListingCopySessions(),readImageStorageSizes()])
+  const state = useStore.getState()
+  const records = new Map<string, number>(), refs = new Map<string, Set<string>>()
+  function index(kind: string, value: unknown, collect: (ids:Set<string>)=>void) {
+    records.set(kind,(records.get(kind) ?? 0) + new Blob([JSON.stringify(value)]).size)
+    const ids = refs.get(kind) ?? new Set<string>(); collect(ids); refs.set(kind,ids)
+  }
+  for (const t of tasks) index(taskExportCategory(t),t,ids=>addTaskReferencedImageIds(ids,t))
+  for (const p of plans) index(p.mode==='aplus'?'aplusPlan':'listingPlan',p,ids=>addAmazonPlannerSessionReferencedImageIds(ids,[p]))
+  for (const c of copies) index(c.kind==='version'?'copy':'keep',c,ids=>addListingCopySessionReferencedImageIds(ids,[c]))
+  for (const c of state.agentConversations) index('other',c,ids=>addAgentReferencedImageIds(ids,[c],{}))
+  index('config',state.settings,ids=>addSettingsReferencedImageIds(ids,state.settings))
+  const protectedIds = refs.get('keep') ?? new Set<string>()
+  addInputDraftReferencedImageIds(protectedIds,state.galleryInputDraft); addEditorCanvasDraftReferencedImageIds(protectedIds)
+  addAgentReferencedImageIds(protectedIds,[],state.agentInputDrafts)
+  for(const img of state.inputImages) protectedIds.add(img.id)
+  if(state.styleReferenceImage) protectedIds.add(state.styleReferenceImage.id)
+  refs.set('keep',protectedIds)
+  return (kinds: HistoryKind[], config: boolean) => {
+    const selected = new Set<string>(kinds); if(config) selected.add('config')
+    let bytes=0
+    const remove=new Set<string>(), keep=new Set<string>()
+    for(const [kind,ids] of refs) {
+      if(selected.has(kind)) bytes+=records.get(kind) ?? 0
+      for(const id of ids) (selected.has(kind)?remove:keep).add(id)
+    }
+    for(const id of remove) if(!keep.has(id)) bytes+=sizes.get(id) ?? 0
+    return bytes
+  }
+}
+
 export async function clearData(options: ClearOptions = { clearConfig: true, clearTasks: true }) {
   const { setTasks, clearInputImages, clearMaskDraft, resetEditorCanvasDraft, setSettings, setParams, showToast } = useStore.getState()
+
+  if (options.histories?.length) {
+    const kinds = new Set<string>(options.histories)
+    const images = new Set<string>()
+    const tasks = (await getAllTasks()).filter(t => kinds.has(taskExportCategory(t)))
+    if (tasks.some(t => t.status === 'running' || t.customRecoverable || t.falRecoverable)) throw new Error('所选历史有未完成任务，请先完成或停止后再清理。')
+    const ids = new Set(tasks.map(t => t.id))
+    for (const t of tasks) { addTaskReferencedImageIds(images,t); await dbDeleteTask(t.id) }
+    if (tasks.length) {
+      setTasks(await scrubAgentOutputPayloadsForDeletedTasks(tasks, useStore.getState().tasks.filter(t => !ids.has(t.id))))
+      useStore.getState().setSelectedTaskIds(useStore.getState().selectedTaskIds.filter(id=>!ids.has(id)))
+    }
+    if (kinds.has('other')) {
+      addAgentReferencedImageIds(images)
+      useStore.setState({agentConversations:[],activeAgentConversationId:null})
+    }
+    const plans = (await getAllAmazonPlannerSessions()).filter(s => kinds.has(s.mode === 'aplus' ? 'aplusPlan' : 'listingPlan'))
+    addAmazonPlannerSessionReferencedImageIds(images,plans)
+    for (const s of plans) await deleteAmazonPlannerSession(s.id)
+    const copies = kinds.has('copy') ? (await getAllListingCopySessions()).filter(s=>s.kind==='version') : []
+    addListingCopySessionReferencedImageIds(images,copies)
+    for (const s of copies) await deleteListingCopySession(s.id)
+    await deleteUnreferencedImageIds(images)
+    notifyHistoryChange(plans.map(s=>s.id))
+  }
 
   if (options.clearTasks) {
     for (const task of useStore.getState().tasks) stopImageTask(task.id)
@@ -5572,14 +5636,26 @@ export async function clearData(options: ClearOptions = { clearConfig: true, cle
 
   if (options.clearConfig) {
     useStore.setState({ dismissedCodexCliPrompts: [], supportPromptDismissed: false })
+    const configCleanupImages = new Set<string>()
+    addSettingsReferencedImageIds(configCleanupImages, useStore.getState().settings)
     setSettings({ ...DEFAULT_SETTINGS })
     setParams({ ...DEFAULT_PARAMS })
+    await deleteUnreferencedImageIds(configCleanupImages)
   }
 
   showToast('所选数据已清空', 'success')
 }
 
 /** 从 dataUrl 解析出 MIME 扩展名和二进制数据 */
+export const HISTORY_CHANGE = 'studio:local-history-change'
+function notifyHistoryChange(deletedPlanIds: string[] = []) {
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') window.dispatchEvent(new CustomEvent(HISTORY_CHANGE,{detail:deletedPlanIds}))
+}
+export function confirmClearHistory(kind: HistoryKind) {
+  const label = CLEAR_HISTORY.find(([id])=>id===kind)![1]
+  useStore.getState().setConfirmDialog({title:'清空' + label, message:'仅清空当前浏览器、当前账号的「' + label + '」。保留当前输入、其他分类历史和配置。未被其他记录使用的关联图片也会删除，建议先导出备份。',tone:'danger', confirmText:'确认清空',action:()=>{void clearData({histories:[kind]}).catch(e=>useStore.getState().showToast(e.message,'error'))}})
+}
+
 function dataUrlToBytes(dataUrl: string): { ext: string; bytes: Uint8Array } {
   const match = dataUrl.match(/^data:image\/(\w+);base64,/)
   const ext = match?.[1] ?? 'png'
@@ -5703,6 +5779,7 @@ function addSettingsReferencedImageIds(target: Set<string>, settings: AppSetting
 
 /** 导出选项 */
 export interface ExportOptions {
+  categories?: ExportCategory[]
   exportConfig?: boolean
   exportTasks?: boolean
 }
@@ -5710,15 +5787,26 @@ export interface ExportOptions {
 /** 导出数据为 ZIP */
 export async function exportData(options: ExportOptions = { exportConfig: true, exportTasks: true }) {
   try {
-    const tasks = options.exportTasks ? await getAllTasks() : []
-    const amazonPlannerSessions = options.exportTasks ? await getAllAmazonPlannerSessions() : []
-    const listingCopySessions = options.exportTasks ? await getAllListingCopySessions() : []
-    const images = options.exportTasks ? await getAllImages() : []
+    const selected = options.categories ? new Set(options.categories) : null
+    const hasHistory = selected ? ['listing', 'aplus', 'editor', 'other'].some(v => selected.has(v as ExportCategory)) : !!options.exportTasks
+    const includeConfig = selected ? selected.has('config') : !!options.exportConfig
+    const tasks = hasHistory ? (await getAllTasks()).filter(t => !selected || selected.has(taskExportCategory(t))) : []
+    const amazonPlannerSessions = hasHistory ? (await getAllAmazonPlannerSessions()).filter(s => !selected || selected.has(s.mode === 'aplus' ? 'aplus' : 'listing')) : []
+    const listingCopySessions = hasHistory && (!selected || selected.has('listing')) ? await getAllListingCopySessions() : []
     const { settings, agentConversations } = useStore.getState()
+    const exportedConversations = !selected || selected.has('other') ? agentConversations : []
+    const requiredImages = new Set<string>()
+    tasks.forEach(t => addTaskReferencedImageIds(requiredImages, t))
+    addAmazonPlannerSessionReferencedImageIds(requiredImages, amazonPlannerSessions)
+    addListingCopySessionReferencedImageIds(requiredImages, listingCopySessions)
+    if (hasHistory) addAgentReferencedImageIds(requiredImages, exportedConversations, {})
+    if (includeConfig && selected) addSettingsReferencedImageIds(requiredImages, settings)
+    const includeImages = hasHistory || (includeConfig && !!selected)
+    const images = includeImages ? (await getAllImages()).filter(image => !selected || requiredImages.has(image.id)) : []
     const exportedAt = Date.now()
     const imageCreatedAtFallback = new Map<string, number>()
 
-    if (options.exportTasks) {
+    if (includeImages) {
       for (const task of tasks) {
         for (const id of [
           ...(task.inputImageIds || []),
@@ -5753,7 +5841,7 @@ export async function exportData(options: ExportOptions = { exportConfig: true, 
     const thumbnailFiles: NonNullable<ExportData['thumbnailFiles']> = {}
     const zipFiles: Record<string, Uint8Array | [Uint8Array, { mtime: Date }]> = {}
 
-    if (options.exportTasks) {
+    if (includeImages) {
       for (const img of images) {
         const { ext, bytes } = dataUrlToBytes(img.dataUrl)
         const path = `images/${img.id}.${ext}`
@@ -5765,7 +5853,7 @@ export async function exportData(options: ExportOptions = { exportConfig: true, 
           width: img.width,
           height: img.height,
         }
-        zipFiles[path] = [bytes, { mtime: new Date(createdAt) }]
+        zipFiles[path] = [bytes, { mtime: archiveDate(createdAt) }]
 
         const thumbnail = await getImageThumbnail(img.id)
         if (thumbnail?.thumbnailDataUrl) {
@@ -5779,7 +5867,7 @@ export async function exportData(options: ExportOptions = { exportConfig: true, 
             height: thumbnail.height,
             thumbnailVersion: thumbnail.thumbnailVersion,
           }
-          zipFiles[thumbnailPath] = [thumbnailBytes, { mtime: new Date(createdAt) }]
+          zipFiles[thumbnailPath] = [thumbnailBytes, { mtime: archiveDate(createdAt) }]
           cacheThumbnail(img.id, {
             dataUrl: thumbnail.thumbnailDataUrl,
             width: thumbnail.width,
@@ -5793,13 +5881,18 @@ export async function exportData(options: ExportOptions = { exportConfig: true, 
     const manifest: ExportData = {
       version: 5,
       exportedAt: new Date(exportedAt).toISOString(),
-      textNotes: readTextNotes(),
+      ...(!selected || selected.has('notes') ? { textNotes: readTextNotes() } : {}),
     }
 
-    if (options.exportConfig) manifest.settings = settings
-    if (options.exportTasks) {
+    if (includeConfig) manifest.settings = settings
+    else if (selected?.has('imageProfiles') || selected?.has('plannerProfiles')) {
+      manifest.apiProfiles = settings.profiles.filter(p => p.source !== 'assigned' && p.source !== 'site' && selected.has((p.purpose === 'planner' || (!p.purpose && p.id === settings.amazonPlannerProfileId)) ? 'plannerProfiles' : 'imageProfiles'))
+      const providers = new Set(manifest.apiProfiles.map(p => p.provider))
+      manifest.apiCustomProviders = settings.customProviders.filter(p => providers.has(p.id))
+    }
+    if (includeImages) {
       manifest.tasks = tasks
-      manifest.agentConversations = agentConversations
+      manifest.agentConversations = hasHistory ? exportedConversations : []
       manifest.amazonPlannerSessions = amazonPlannerSessions
       manifest.listingCopySessions = listingCopySessions
       manifest.imageFiles = imageFiles
@@ -5829,6 +5922,8 @@ export async function exportData(options: ExportOptions = { exportConfig: true, 
 
 /** 导入选项 */
 export interface ImportOptions {
+  categories?: ExportCategory[]
+  importNotes?: boolean
   importConfig?: boolean
   importTasks?: boolean
 }
@@ -5837,21 +5932,51 @@ export interface ImportOptions {
 export async function importData(file: File, options: ImportOptions = { importConfig: true, importTasks: true }): Promise<boolean> {
   try {
     const buffer = await file.arrayBuffer()
-    const unzipped = unzipSync(new Uint8Array(buffer))
-
-    const manifestBytes = unzipped['manifest.json']
+    const archive = new Uint8Array(buffer)
+    const manifestBytes = unzipSync(archive,{filter:entry=>entry.name==='manifest.json'})['manifest.json']
     if (!manifestBytes) throw new Error('ZIP 中缺少 manifest.json')
 
     const data: ExportData = JSON.parse(strFromU8(manifestBytes))
-    const importedTextNotes = normalizeTextNotes(data.textNotes)
+    if (options.categories) {
+      const selected = new Set(options.categories)
+      const allHistory = (['listing','aplus','editor','other'] as const).every(k=>selected.has(k))
+      options = {importNotes:selected.has('notes'), importTasks:options.categories.some(k=>['listing','aplus','editor','other'].includes(k)),importConfig:options.categories.some(k=>['config','imageProfiles','plannerProfiles'].includes(k))}
+      const originalSettings = data.settings && normalizeSettings(data.settings)
+      if (!selected.has('config')) {
+        data.apiProfiles = (data.apiProfiles ?? originalSettings?.profiles ?? []).filter(p=>p.source !== 'assigned' && p.source !== 'site' && selected.has(p.purpose==='planner' || (!p.purpose && p.id===originalSettings?.amazonPlannerProfileId) ? 'plannerProfiles':'imageProfiles'))
+        const providerIds = new Set(data.apiProfiles.map(p=>p.provider))
+        data.apiCustomProviders = (data.apiCustomProviders ?? originalSettings?.customProviders ?? []).filter(p=>providerIds.has(p.id))
+        delete data.settings
+      }
+      data.tasks = (data.tasks ?? []).filter(t=>selected.has(taskExportCategory(t)))
+      data.amazonPlannerSessions = (data.amazonPlannerSessions ?? []).filter(s=>selected.has(s.mode==='aplus'?'aplus':'listing'))
+      if(!selected.has('listing')) delete data.listingCopySessions
+      if(!selected.has('other')) delete data.agentConversations
+      if(!allHistory) {
+        const keep=new Set<string>()
+        data.tasks.forEach(t=>addTaskReferencedImageIds(keep,t))
+        addAmazonPlannerSessionReferencedImageIds(keep,data.amazonPlannerSessions)
+        addListingCopySessionReferencedImageIds(keep,data.listingCopySessions??[])
+        addAgentReferencedImageIds(keep,normalizeAgentConversations(data.agentConversations),{})
+        if(data.settings && originalSettings) addSettingsReferencedImageIds(keep,originalSettings)
+        for(const files of [data.imageFiles,data.thumbnailFiles]) if(files) for(const id of Object.keys(files)) if(!keep.has(id)) delete files[id]
+      }
+    }
+    const importedTextNotes = options.importNotes === false ? [] : normalizeTextNotes(data.textNotes)
     if (importedTextNotes.length > 0) {
       saveTextNotes(mergeTextNotes(readTextNotes(), importedTextNotes))
     }
 
+    const wantedFiles = new Set<string>()
+    for (const files of [data.imageFiles,data.thumbnailFiles]) for (const info of Object.values(files ?? {})) wantedFiles.add(info.path)
+    const unzipped = wantedFiles.size && (options.importTasks || options.importConfig) ? unzipSync(archive,{filter:entry=>wantedFiles.has(entry.name)}) : {}
     const importedImageIds: string[] = []
-    if (options.importTasks && data.tasks && data.imageFiles) {
+    const configImageIds = new Set<string>()
+    if (options.importConfig && data.settings) addSettingsReferencedImageIds(configImageIds, normalizeSettings(data.settings))
+    if ((options.importTasks || (options.importConfig && data.settings)) && data.imageFiles) {
       // 还原图片
       for (const [id, info] of Object.entries(data.imageFiles)) {
+        if (!options.importTasks && !configImageIds.has(id)) continue
         const bytes = unzipped[info.path]
         if (!bytes) continue
         const dataUrl = bytesToDataUrl(bytes, info.path)
@@ -5868,6 +5993,7 @@ export async function importData(file: File, options: ImportOptions = { importCo
       }
 
       for (const [id, info] of Object.entries(data.thumbnailFiles ?? {})) {
+        if (!options.importTasks && !configImageIds.has(id)) continue
         const bytes = unzipped[info.path]
         if (!bytes) continue
         const thumbnailDataUrl = bytesToDataUrl(bytes, info.path)
@@ -5886,6 +6012,8 @@ export async function importData(file: File, options: ImportOptions = { importCo
         })
       }
 
+    }
+    if (options.importTasks && data.tasks) {
       for (const task of data.tasks) {
         await putTask(task)
       }
@@ -5918,6 +6046,11 @@ export async function importData(file: File, options: ImportOptions = { importCo
       const state = useStore.getState()
       state.setSettings(mergeImportedSettings(state.settings, data.settings))
     }
+    if (options.importConfig && data.apiProfiles?.length) {
+      const state = useStore.getState(), current = state.settings
+      const imported = mergeImportedSettings(current, { ...current, profiles: data.apiProfiles.filter(p => p.source !== 'assigned' && p.source !== 'site').map(p => ({ ...p, id: `import-${crypto.randomUUID()}` })), customProviders: data.apiCustomProviders || [] })
+      state.setSettings({ ...current, profiles: [...current.profiles, ...imported.profiles.filter(p => !current.profiles.some(old => old.id === p.id))], customProviders: imported.customProviders })
+    }
 
     let msg = '数据已成功导入'
     if (options.importTasks && data.tasks) {
@@ -5935,6 +6068,7 @@ export async function importData(file: File, options: ImportOptions = { importCo
     }
 
     useStore.getState().showToast(msg, 'success')
+    if(options.importTasks) notifyHistoryChange()
     return true
   } catch (e) {
     useStore

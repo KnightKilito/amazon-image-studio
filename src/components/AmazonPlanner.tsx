@@ -1,3 +1,4 @@
+import { confirmClearHistory, HISTORY_CHANGE } from '../store'
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type MouseEvent as ReactMouseEvent } from 'react'
 import { useListingHomeTransfer } from '../lib/listingCopyActions'
 import { addImageFromFile, applyGuestUnifiedApiUrl, deleteImageIfUnreferenced, ensureImageCached, generatePlannerStyleReferenceImage, submitTask, useStore } from '../store'
@@ -456,6 +457,15 @@ export default function AmazonPlanner() {
   const [selectedPlanIndex, setSelectedPlanIndex] = useState<number | null>(null)
   const [selectedAPlusPlanIndex, setSelectedAPlusPlanIndex] = useState<number | null>(null)
   const [plannerSessions, setPlannerSessions] = useState<AmazonPlannerSession[]>([])
+  useEffect(() => {
+    const refresh = (e: Event) => {
+      const deleted = (e as CustomEvent<string[]>).detail ?? []
+      setCurrentPlannerSessionId(id=>id && deleted.includes(id) ? null : id)
+      void getAllAmazonPlannerSessions().then(rows=>setPlannerSessions(sortPlannerSessions(rows))).catch(()=>showToast('历史刷新失败，请刷新页面','error'))
+    }
+    window.addEventListener(HISTORY_CHANGE,refresh)
+    return ()=>window.removeEventListener(HISTORY_CHANGE,refresh)
+  }, [showToast])
   const [currentPlannerSessionId, setCurrentPlannerSessionId] = useState<string | null>(null)
   const [showPlannerHistory, setShowPlannerHistory] = useState(false)
   const [plannerHistoryPage, setPlannerHistoryPage] = useState(1)
@@ -2235,6 +2245,7 @@ export default function AmazonPlanner() {
         </div>
         {showPlannerHistory && (
           <div className="mt-4 rounded-xl border border-gray-200 bg-gray-50 p-3 dark:border-white/[0.08] dark:bg-gray-950">
+              <button type="button" className="mb-2 rounded-lg px-2 py-1.5 text-xs font-semibold text-red-500 disabled:opacity-40" disabled={isPlanning || !plannerSessions.some(s=>(s.mode==='aplus')===(plannerMode==='aplus'))} onClick={()=>confirmClearHistory(plannerMode==='aplus'?'aplusPlan':'listingPlan')}>清空全部{plannerMode==='aplus'?'A+ 图':'Listing 图'}策划历史</button>
             <div className="mb-2 flex items-center justify-between gap-2">
               <div>
                 <div className="text-sm font-semibold text-gray-800 dark:text-gray-100">策划历史</div>

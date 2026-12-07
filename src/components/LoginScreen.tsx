@@ -52,13 +52,14 @@ interface Props {
   ready: boolean
   connectionError: string
   onRetry: () => void
-  onLogin: (username: string, password: string) => Promise<void>
+  onLogin: (username: string, password: string, remember: boolean) => Promise<void>
 }
 
 export default function LoginScreen({ ready, connectionError, onRetry, onLogin }: Props) {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
+  const [remember, setRemember] = useState(false)
   const [capsLock, setCapsLock] = useState(false)
   const [busy, setBusy] = useState(false)
   const [loginError, setLoginError] = useState('')
@@ -69,7 +70,7 @@ export default function LoginScreen({ ready, connectionError, onRetry, onLogin }
     if (!ready || busy) return
     if (!username.trim() || !password) { setLoginError('请输入用户名和密码。'); return }
     setBusy(true); setLoginError(''); setShowPassword(false)
-    try { await onLogin(username.trim(), password) }
+    try { await onLogin(username.trim(), password, remember) }
     catch (e) { setLoginError((e instanceof Error ? e.message : '暂时无法登录，请稍后重试').replace(/New API/g, '登录服务')); setBusy(false) }
   }
   return <main className="login-page">
@@ -95,6 +96,7 @@ export default function LoginScreen({ ready, connectionError, onRetry, onLogin }
           <div className="login-field"><label htmlFor="studio-username">用户名</label><div className="login-input-wrap"><LoginIcon name="user" /><input id="studio-username" name="username" autoComplete="username" autoCapitalize="none" spellCheck={false} maxLength={128} required disabled={busy} value={username} placeholder="输入你的工作台账号" onChange={e => { setUsername(e.target.value); setLoginError('') }} aria-describedby={error ? 'login-error' : undefined} /></div></div>
           <div className="login-field"><label htmlFor="studio-password">密码</label><div className="login-input-wrap"><LoginIcon name="lock" /><input id="studio-password" name="password" type={showPassword ? 'text' : 'password'} autoComplete="current-password" maxLength={512} required disabled={busy} value={password} placeholder="输入登录密码" onChange={e => { setPassword(e.target.value); setLoginError('') }} onKeyDown={e => setCapsLock(e.getModifierState('CapsLock'))} onKeyUp={e => setCapsLock(e.getModifierState('CapsLock'))} onBlur={() => setCapsLock(false)} aria-describedby={capsLock ? 'login-caps-lock' : error ? 'login-error' : undefined} /><button className="login-password-toggle" type="button" disabled={busy} aria-label={showPassword ? '隐藏密码' : '显示密码'} aria-pressed={showPassword} aria-controls="studio-password" onClick={() => setShowPassword(!showPassword)}><LoginIcon name={showPassword ? 'eye-off' : 'eye'} /></button></div>{capsLock && <p id="login-caps-lock" className="login-field-hint" role="status">大写锁定已开启</p>}</div>
           {error && <div id="login-error" role="alert" className="login-error"><LoginIcon name="info" /><div><p>{error}</p>{connectionError && <button type="button" onClick={() => { setLoginError(''); onRetry() }}>重新连接<LoginIcon name="arrow" /></button>}</div></div>}
+          <label className="flex cursor-pointer items-center gap-2 text-sm"><input type="checkbox" className="accent-blue-600" checked={remember} disabled={busy} onChange={e => setRemember(e.target.checked)} />7 天内自动登录<span className="text-xs text-gray-500">仅在私人设备上勾选</span></label>
           <button className="login-submit" type="submit" disabled={busy || !ready}>{busy || !ready && !connectionError ? <span className="login-spinner" aria-hidden="true" /> : null}<span>{busy ? '正在登录…' : !ready ? connectionError ? '等待连接恢复' : '正在连接工作台…' : '登录工作台'}</span>{!busy && ready && <LoginIcon name="arrow" />}</button>
         </form>
         <div className="login-form-footer"><span className="login-help-caption">使用管理员为你开通的本站账号</span><button className="login-help-button" type="button" aria-expanded={helpOpen} aria-controls="login-help" onClick={() => setHelpOpen(!helpOpen)}>没有账号或忘记密码？</button>{helpOpen && <p id="login-help" className="login-help-text">请联系站点管理员开通账号或重置密码。这里使用工作台账号，无需填写 API Key，也不要使用中转站的登录密码。</p>}</div>

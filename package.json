@@ -2,7 +2,7 @@
   "name": "amazon-image-studio",
   "description": "Amazon Listing image planning and generation workspace.",
   "private": true,
-  "version": "5.0.0",
+  "version": "5.1.0",
   "license": "MIT",
   "repository": {
     "type": "git",

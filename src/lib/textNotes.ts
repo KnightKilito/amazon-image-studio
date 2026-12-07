@@ -25,7 +25,7 @@ function normalizeTextNote(value: unknown): TextNote | null {
 
   const createdAt = Number.isFinite(input.createdAt) ? Math.max(0, Number(input.createdAt)) : 0
   const updatedAt = Number.isFinite(input.updatedAt) ? Math.max(createdAt, Number(input.updatedAt)) : createdAt
-  return { id, title, content, createdAt, updatedAt }
+  return { id, title, content, createdAt, updatedAt, ...(Number.isFinite(input.sortOrder) ? { sortOrder: Number(input.sortOrder) } : {}) }
 }
 
 export function normalizeTextNotes(value: unknown): TextNote[] {
@@ -37,7 +37,7 @@ export function normalizeTextNotes(value: unknown): TextNote[] {
     const previous = byId.get(note.id)
     if (!previous || note.updatedAt >= previous.updatedAt) byId.set(note.id, note)
   }
-  return [...byId.values()].sort((left, right) => right.updatedAt - left.updatedAt)
+  return [...byId.values()].sort((left, right) => ((left.sortOrder ?? Infinity) - (right.sortOrder ?? Infinity)) || right.updatedAt - left.updatedAt)
 }
 
 export function readTextNotes(storage: TextNotesStorage | null = getDefaultStorage()) {
@@ -73,7 +73,16 @@ export function mergeTextNotes(currentNotes: unknown, incomingNotes: unknown) {
 }
 
 export function upsertTextNote(notes: readonly TextNote[], note: TextNote) {
-  return normalizeTextNotes([note, ...notes.filter((item) => item.id !== note.id)])
+  const old = notes.find(item => item.id === note.id)
+  const sortOrder = old?.sortOrder ?? (notes.some(item => item.sortOrder != null) ? Math.max(...notes.map(item => item.sortOrder ?? 0)) + 1 : undefined)
+  return normalizeTextNotes([{ ...note, ...(sortOrder != null ? { sortOrder } : {}) }, ...notes.filter((item) => item.id !== note.id)])
+}
+
+export function reorderTextNotes(notes: readonly TextNote[], sourceId: string, targetId: string, after = false) {
+  if (sourceId === targetId || !notes.some(n => n.id === sourceId) || !notes.some(n => n.id === targetId)) return [...notes]
+  const result = notes.filter(n => n.id !== sourceId)
+  result.splice(result.findIndex(n => n.id === targetId) + Number(after), 0, notes.find(n => n.id === sourceId)!)
+  return result.map((note, sortOrder) => ({ ...note, sortOrder }))
 }
 
 export function removeTextNote(notes: readonly TextNote[], noteId: string) {

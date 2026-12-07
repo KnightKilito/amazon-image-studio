@@ -12,6 +12,7 @@ import { asManagedProfiles, normalizeManagedProfiles, legacyProfiles, maskManage
 
 const GUIDE = fileURLToPath(new URL('../docs/admin-guide.md', import.meta.url))
 const SESSION_TTL = 12 * 60 * 60 * 1000
+const REMEMBER_TTL = 7 * 24 * 60 * 60 * 1000
 const AI_PATHS = new Set(['/images/generations', '/images/edits', '/responses', '/chat/completions'])
 const hash = text => createHash('sha256').update(text).digest('hex')
 const safeEqual = (a, b) => typeof a === 'string' && typeof b === 'string' && Buffer.byteLength(a) === Buffer.byteLength(b) && timingSafeEqual(Buffer.from(a), Buffer.from(b))
@@ -58,7 +59,7 @@ export function createPlatformServer({ config, store = createPlatformStore(confi
     try { return await work } finally { if (userLocks.get(key) === work) userLocks.delete(key) }
   }
   const cookieName = config.secureCookie ? '__Host-studio' : 'studio_session'
-  const setCookie = (res, value, maxAge) => res.setHeader('Set-Cookie', `${cookieName}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${config.secureCookie ? '; Secure' : ''}`)
+  const setCookie = (res, value, maxAge) => res.setHeader('Set-Cookie', `${cookieName}=${value}; Path=/; HttpOnly; SameSite=Strict${maxAge == null ? '' : '; Max-Age=' + maxAge}${config.secureCookie ? '; Secure' : ''}`)
   async function authenticate(req, res) {
     const raw = (req.headers.cookie || '').split(';').map(v => v.trim()).find(v => v.startsWith(cookieName + '='))?.slice(cookieName.length + 1)
     if (!raw || !/^[a-f0-9]{64}$/.test(raw)) fail(401, '请先登录')
@@ -75,12 +76,12 @@ export function createPlatformServer({ config, store = createPlatformStore(confi
       // validity and a 30-day absolute lifetime. Never renew a rejected identity.
       const now = Date.now()
       const createdAt = session.createdAt ?? session.expires - SESSION_TTL
-      const absoluteExpiry = createdAt + 30 * 24 * 60 * 60 * 1000
+      const absoluteExpiry = createdAt + (session.remember === true ? REMEMBER_TTL : 30 * 24 * 60 * 60 * 1000)
       if (now >= absoluteExpiry) { store.deleteSession(id); fail(401, '登录已失效，请重新登录') }
       session.createdAt = createdAt
-      if (session.expires - now < SESSION_TTL / 2) {
+      if (session.remember !== true && session.expires - now < SESSION_TTL / 2) {
         session.expires = Math.min(now + SESSION_TTL, absoluteExpiry)
-        setCookie(res, raw, Math.floor((session.expires - now) / 1000))
+        setCookie(res, raw, session.remember === false ? undefined : Math.floor((session.expires - now) / 1000))
       }
       store.putSession(id, session, session.expires)
       return { ...session, id }
@@ -143,9 +144,11 @@ export function createPlatformServer({ config, store = createPlatformStore(confi
         const input = await bodyJson(req)
         if (typeof input.username !== 'string' || typeof input.password !== 'string' || !input.username || !input.password || input.username.length > 128 || input.password.length > 512) fail(400, '请输入用户名和密码')
         const { auth, user } = await upstream.login(input.username, input.password)
-        const raw = randomBytes(32).toString('hex'); const csrf = randomBytes(32).toString('hex'); const expires = Date.now() + SESSION_TTL
-        store.putSession(hash(raw), { auth, user, csrf, expires }, expires)
-        setCookie(res, raw, SESSION_TTL / 1000)
+        const raw = randomBytes(32).toString('hex'); const csrf = randomBytes(32).toString('hex')
+        const remember = input.remember === true, createdAt = Date.now()
+        const expires = createdAt + (remember ? REMEMBER_TTL : SESSION_TTL)
+        store.putSession(hash(raw), { auth, user, csrf, remember, createdAt, expires }, expires)
+        setCookie(res, raw, remember ? REMEMBER_TTL / 1000 : undefined)
         return json(res, 200, { user: publicUser(user), csrf })
       }
       if (!path.startsWith('/studio-api/') && path !== '/admin-api/settings') fail(404, '接口不存在')

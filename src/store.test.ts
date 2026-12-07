@@ -5,6 +5,8 @@ import { createDefaultFalProfile, createDefaultOpenAIProfile, DEFAULT_RESPONSES_
 import type { AgentConversation, AmazonPlannerSession, ExportData, ListingCopySession, StoredImage, StoredImageThumbnail, TaskRecord, TextNote } from './types'
 import { getSelectedImageMentionLabel } from './lib/promptImageMentions'
 import { readTextNotes, TEXT_NOTES_STORAGE_KEY } from './lib/textNotes'
+import { putTask } from './lib/db'
+import { buildClearEstimate } from './store'
 import { getPlatformState, setPlatformStateForTests } from './lib/platform'
 vi.mock('./lib/db', () => {
   const tasks = new Map<string, TaskRecord>()
@@ -54,6 +56,7 @@ vi.mock('./lib/db', () => {
     getStoredFreshImageThumbnail: async (id: string) => thumbnails.get(id),
     getAllImageIds: async () => [...images.keys()],
     getAllImages: async () => [...images.values()],
+    readImageStorageSizes: async () => new Map([...images].map(([id,img])=>[id,img.dataUrl.length])),
     putImage: async (image: StoredImage) => {
       images.set(image.id, image)
       return image.id
@@ -2404,6 +2407,58 @@ describe('data import', () => {
 })
 
 describe('data export and clearing', () => {
+  async function selectedBackup(categories: import('./lib/exportSelection').ExportCategory[]) {
+    vi.stubGlobal('document', { createElement: () => ({ href:'', download:'', click:vi.fn() }) })
+    const makeUrl=vi.spyOn(URL,'createObjectURL').mockReturnValue('blob:test-backup')
+    vi.spyOn(URL,'revokeObjectURL').mockImplementation(()=>{})
+    await exportData({categories})
+    const blob=makeUrl.mock.calls[makeUrl.mock.calls.length-1]?.[0] as Blob
+    if (!blob) throw new Error(JSON.stringify(vi.mocked(useStore.getState().showToast).mock.calls))
+    expect(blob).toBeDefined()
+    const zip=unzipSync(new Uint8Array(await blob.arrayBuffer()))
+    return {manifest:JSON.parse(strFromU8(zip['manifest.json'])) as ExportData,zip}
+  }
+  it('exports only notes without settings, histories or pictures', async () => {
+    vi.stubGlobal('window',{localStorage:createTextNotesStorage([{id:'n',title:'Note',content:'body',createdAt:1,updatedAt:1,sortOrder:0}])})
+    try {
+      const {manifest,zip}=await selectedBackup(['notes'])
+      expect(manifest.textNotes?.[0].sortOrder).toBe(0)
+      expect(manifest.settings).toBeUndefined();expect(manifest.tasks).toBeUndefined()
+      expect(Object.keys(zip)).toEqual(['manifest.json'])
+    } finally { vi.restoreAllMocks();vi.unstubAllGlobals() }
+  })
+  it('exports category histories with only their referenced images', async () => {
+    await clearTasks()
+    await putTask(task({id:'listing',category:{workflow:'amazon-listing',styleReferenceImageId:'style'},outputImages:['listing-output']}))
+    await putTask(task({id:'aplus',category:{workflow:'amazon-aplus'},outputImages:['aplus-output']}))
+    await putAmazonPlannerSession(amazonPlannerSession({id:'listing-plan',mode:'listing',referenceImageIds:['reference']}))
+    await putAmazonPlannerSession(amazonPlannerSession({id:'aplus-plan',mode:'aplus',referenceImageIds:['aplus-reference']}))
+    await putListingCopySession(listingCopySession({referenceImageIds:['copy-reference']}))
+    for(const id of ['listing-output','style','reference','copy-reference','aplus-output','aplus-reference','unrelated']) await putImage({id,dataUrl:'data:image/png;base64,YQ==',createdAt:1})
+    try {
+      const {manifest}=await selectedBackup(['listing'])
+      expect(manifest.tasks?.map(t=>t.id)).toEqual(['listing'])
+      expect(manifest.amazonPlannerSessions?.map(s=>s.id)).toEqual(['listing-plan'])
+      expect(manifest.listingCopySessions).toHaveLength(1)
+      expect(Object.keys(manifest.imageFiles||{}).sort()).toEqual(['copy-reference','listing-output','reference','style'])
+      expect(manifest.textNotes).toBeUndefined();expect(manifest.settings).toBeUndefined()
+    } finally { vi.restoreAllMocks();vi.unstubAllGlobals() }
+  })
+  it('exports own image profiles separately and imports without replacing planner choices', async () => {
+    const image=createDefaultOpenAIProfile({id:'own-image',model:'image-own',apiKey:'own-image-key',apiMode:'images'})
+    const planner={...createDefaultOpenAIProfile({id:'own-planner',model:'planner-own',apiKey:'planner-key',apiMode:'chat'}),purpose:'planner' as const}
+    useStore.setState({settings:normalizeSettings({...DEFAULT_SETTINGS,profiles:[{...image,purpose:'image'},planner],activeProfileId:image.id,amazonPlannerProfileId:planner.id})})
+    try {
+      const {manifest}=await selectedBackup(['imageProfiles'])
+      expect(manifest.apiProfiles?.every(p=>p.purpose!=='planner')).toBe(true)
+      expect(JSON.stringify(manifest)).not.toContain('planner-key')
+      expect(manifest.settings).toBeUndefined()
+      const before=useStore.getState().settings.amazonPlannerProfileId
+      expect(await importData(importFile(manifest),{importConfig:true,importTasks:false,importNotes:false})).toBe(true)
+      expect(useStore.getState().settings.amazonPlannerProfileId).toBe(before)
+      expect(useStore.getState().settings.profiles.some(p=>p.apiKey==='own-image-key')).toBe(true)
+    } finally { vi.restoreAllMocks();vi.unstubAllGlobals() }
+  })
   beforeEach(async () => {
     await clearAmazonPlannerSessions()
     await clearListingCopySessions()
@@ -2560,6 +2615,40 @@ describe('data export and clearing', () => {
 
     expect(await getAllAmazonPlannerSessions()).toEqual([])
     expect(await getAllListingCopySessions()).toEqual([])
+  })
+  it('clears only requested history, keeps shared images, settings and copy draft', async () => {
+    const settings = useStore.getState().settings
+    const listing = amazonPlannerSession({id:'L', mode:'listing',referenceImageIds:['shared','unused']})
+    const aplus = amazonPlannerSession({id:'A', mode:'aplus',referenceImageIds:['shared']})
+    for(const s of [listing,aplus]) await putAmazonPlannerSession(s)
+    for(const id of ['shared','unused']) await putImage({id,dataUrl:'data:image/png;base64,YQ==',createdAt:1})
+    await putListingCopySession(listingCopySession({id:'draft',kind:'draft'}))
+    await putListingCopySession(listingCopySession({id:'version',kind:'version'}))
+    const estimate = await buildClearEstimate()
+    expect(estimate([],false)).toBe(0)
+    expect(estimate(['listingPlan'],false)).toBe(new Blob([JSON.stringify(listing)]).size+'data:image/png;base64,YQ=='.length)
+    expect(estimate(['listingPlan','aplusPlan'],false)).toBe(estimate(['listingPlan'],false)+estimate(['aplusPlan'],false)+'data:image/png;base64,YQ=='.length)
+    await clearData({histories:['listingPlan','copy']})
+    expect((await getAllAmazonPlannerSessions()).map(s=>s.id)).toEqual(['A'])
+    expect((await getAllListingCopySessions()).map(s=>s.id)).toEqual(['draft'])
+    expect(await getImage('shared')).toBeTruthy()
+    expect(await getImage('unused')).toBeFalsy()
+    expect(useStore.getState().settings).toBe(settings)
+  })
+  it('restores just A+ from a mixed ZIP without importing Listing records or unrelated images', async () => {
+    await clearTasks()
+    const manifest:ExportData={version:5,exportedAt:new Date().toISOString(),
+      tasks:[task({id:'A',category:{workflow:'amazon-aplus'},outputImages:['a']}),task({id:'L',category:{workflow:'amazon-listing'},outputImages:['l']})],
+      amazonPlannerSessions:[amazonPlannerSession({id:'A',mode:'aplus'}),amazonPlannerSession({id:'L',mode:'listing'})],
+      listingCopySessions:[listingCopySession()],imageFiles:{a:{path:'a.png'},l:{path:'l.png'}}}
+    const zip=zipSync({'manifest.json':strToU8(JSON.stringify(manifest)),'a.png':new Uint8Array([1]),'l.png':new Uint8Array([2])})
+    vi.stubGlobal('window',{requestIdleCallback:vi.fn()})
+    const ok = await importData({arrayBuffer:async()=>zip.buffer} as File,{categories:['aplus']}).finally(()=>vi.unstubAllGlobals())
+    expect(ok,JSON.stringify(vi.mocked(useStore.getState().showToast).mock.calls)).toBe(true)
+    expect(useStore.getState().tasks.map(t=>t.id)).toEqual(['A'])
+    expect((await getAllAmazonPlannerSessions()).map(s=>s.id)).toEqual(['A'])
+    expect(await getAllListingCopySessions()).toEqual([])
+    expect((await getAllImages()).map(i=>i.id)).toEqual(['a'])
   })
 })
 

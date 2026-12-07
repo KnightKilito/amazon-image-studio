@@ -28,6 +28,14 @@ export class NewApiClient {
     const result = await response.json().catch(() => null)
     if (!response.ok || result?.success === false || !result) {
       // Do not echo an upstream response that may contain keys or private routing details.
+      if (path === '/api/user/login') {
+        const reason = result?.message_key ?? result?.message
+        if (response.status === 429) throw new PlatformError(429, '登录尝试过于频繁，请稍后再试')
+        if (reason === 'Password login has been disabled by administrator') throw new PlatformError(403, '本站已关闭密码登录，请联系管理员')
+        if (response.status === 401 || reason === 'Username or password is incorrect, or user has been banned') {
+          throw new PlatformError(401, '用户名或密码不正确，或账号已停用。请使用本站工作台账号，不是服务器 SSH 密码。')
+        }
+      }
       throw new PlatformError(response.status === 401 ? 401 : response.status === 403 ? 403 : 502,
         response.status === 401 ? '登录已失效，请重新登录' : 'New API 拒绝请求，请检查账户或在管理员端查看详情')
     }

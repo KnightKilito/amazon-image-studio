@@ -26,11 +26,7 @@ export function AccountSettings() {
     <button className={`${button} w-full`} onClick={() => void logoutPlatform().catch(e => setError(e.message))}>退出登录</button>
   </div>
 }
-function ModelOptions({ title, values, change }: { title: string; values: string[]; change: (values: string[]) => void }) {
-  const [draft, setDraft] = useState('')
-  const add = () => { const value = draft.trim(); if (value && !values.includes(value)) change([...values, value]); setDraft('') }
-  return <section className={card}><h4 className="mb-3 text-sm text-gray-700 dark:text-gray-200">{title}</h4><div className="flex gap-2"><input aria-label={title} className={input} value={draft} onChange={e => setDraft(e.target.value)} placeholder="输入模型 ID" onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); add() } }} /><button className={primary} onClick={add}>新增</button></div><ul className="mt-3 space-y-2">{values.map(value => <li key={value} className="flex items-center justify-between gap-3 rounded-xl bg-gray-50/70 px-3 py-2.5 text-sm text-gray-700 dark:bg-white/[0.03] dark:text-gray-200"><span className="min-w-0 break-all">{value}</span><button className="shrink-0 text-xs text-red-500 hover:text-red-600" onClick={() => change(values.filter(v => v !== value))}>删除</button></li>)}</ul><p className="mt-2 text-xs text-gray-400">作为推荐下拉项；用户也可手动输入服务支持的模型。</p></section>
-}
+import ModelOptions from './ModelOptionsList'
 type ManagedDraft = ApiProfile & { hasKey?: boolean }
 interface BulkRow { userId: number; version: number; profileId: string; name: string; purpose: Purpose; baseUrl: string; selected?: boolean; apiKey?: string }
 export function AdministratorSettings() {

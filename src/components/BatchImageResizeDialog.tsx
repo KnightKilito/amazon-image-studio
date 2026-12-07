@@ -15,6 +15,7 @@ import {
 import { ensureImageCached } from '../store'
 import { CloseIcon } from './icons'
 import Select from './Select'
+import { useRatioLock } from '../hooks/useRatioLock'
 
 export interface BatchResizeCandidate {
   id: string
@@ -55,10 +56,10 @@ export default function BatchImageResizeDialog({
   const [loadedCandidates, setLoadedCandidates] = useState<Record<string, LoadedCandidate>>({})
   const [width, setWidth] = useState(String(initialWidth || 1024))
   const [height, setHeight] = useState(String(initialHeight || 1024))
-  const [mode, setMode] = useState<ImageResizeMode>('contain')
+  const [mode, setMode] = useState<ImageResizeMode>('cover')
   const [outputFormat, setOutputFormat] = useState<ImageResizeOutputFormat>('png')
   const [quality, setQuality] = useState(85)
-  const [ratioLocked, setRatioLocked] = useState(true)
+  const [ratioLocked, setRatioLocked] = useRatioLock('batch-resize', false)
   const lockedAspectRatioRef = useRef((initialWidth || 1024) / (initialHeight || 1024))
 
   useCloseOnEscape(!busy, onClose)
@@ -146,7 +147,7 @@ export default function BatchImageResizeDialog({
       const currentHeight = normalizeDimension(height)
       if (currentWidth > 0 && currentHeight > 0) lockedAspectRatioRef.current = currentWidth / currentHeight
     }
-    setRatioLocked((current) => !current)
+    setRatioLocked(!ratioLocked)
   }
 
   const handleClose = () => {
@@ -254,6 +255,7 @@ export default function BatchImageResizeDialog({
                 onChange={(value) => setMode(value as ImageResizeMode)}
                 options={[
                   { value: 'contain', label: '等比适应（不裁切）' },
+                  { value: 'cover', label: '居中裁剪（精确宽高）' },
                   { value: 'stretch', label: '固定宽高（可能拉伸）' },
                 ]}
                 className="h-10 rounded-xl border border-gray-200 bg-white px-3 text-sm text-gray-700 shadow-sm transition hover:border-gray-300 dark:border-white/[0.08] dark:bg-gray-950 dark:text-gray-200"
@@ -275,6 +277,7 @@ export default function BatchImageResizeDialog({
               />
             </label>
 
+            {mode === 'cover' && <p className="text-xs leading-relaxed text-gray-500 dark:text-gray-400">每张图片都按目标比例居中裁剪，再等比缩放至指定宽高。只裁掉多余的上下或左右边缘，保留原图。</p>}
             {outputFormat !== 'png' && (
               <label className="block rounded-xl border border-gray-200/80 bg-gray-50/70 p-3 dark:border-white/[0.08] dark:bg-white/[0.025]">
                 <span className="flex items-center justify-between text-xs font-medium text-gray-600 dark:text-gray-300">

@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, useCallback, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
+import ClearSpaceEstimate from './ClearSpaceEstimate'
+import { CLEAR_HISTORY, EXPORT_CATEGORIES, type ExportCategory, type HistoryKind } from '../lib/exportSelection'
 import { normalizeBaseUrl } from '../lib/api'
 import { getPlatformState, getPlatformAccess, getPlatformModelOptions, subscribePlatform, makeSiteProfile, optionOverrides } from '../lib/platform'
 import ApiProfileEditor, { SETTINGS_BUTTON, SETTINGS_CARD } from './ApiProfileEditor'
@@ -359,12 +361,11 @@ export default function SettingsModal() {
   const [activeTab, setActiveTab] = useState<SettingsTab>('api')
   const [newProfilePurpose, setNewProfilePurpose] = useState<ProfilePurpose | null>(null)
   useEffect(() => { settingsContentRef.current?.scrollTo({ top: 0 }) }, [activeTab])
-  const [exportConfig, setExportConfig] = useState(true)
-  const [exportTasks, setExportTasks] = useState(true)
-  const [importConfig, setImportConfig] = useState(true)
-  const [importTasks, setImportTasks] = useState(true)
-  const [clearConfig, setClearConfig] = useState(true)
-  const [clearTasks, setClearTasks] = useState(true)
+  const [exportCategories, setExportCategories] = useState<ExportCategory[]>(['notes', 'listing', 'aplus', 'editor', 'other', 'config'])
+  const [importCategories, setImportCategories] = useState<ExportCategory[]>(EXPORT_CATEGORIES.map(([k])=>k))
+  const [clearConfig,setClearConfig] = useState(false)
+  const [histories,setHistories] = useState<HistoryKind[]>([])
+  const [spaceRevision,setSpaceRevision] = useState(0)
   const [isImportingData, setIsImportingData] = useState(false)
   const [isImportingJson, setIsImportingJson] = useState(false)
   const [draggedProfileId, setDraggedProfileId] = useState<string | null>(null)
@@ -838,8 +839,9 @@ export default function SettingsModal() {
     if (file) {
       setIsImportingData(true)
       try {
-        const imported = await importData(file, { importConfig, importTasks })
+        const imported = await importData(file, { categories:importCategories })
         if (imported) {
+          setSpaceRevision(n=>n+1)
           const nextDraft = normalizeDraftSettings(useStore.getState().settings)
           setDraft(nextDraft)
           setTimeoutInput(String(getActiveApiProfile(nextDraft).timeout))
@@ -854,7 +856,8 @@ export default function SettingsModal() {
   }
 
   const handleClearAllData = async () => {
-    await clearData({ clearConfig, clearTasks })
+    try { await clearData({ clearConfig, histories }) } catch(e) { showToast(e instanceof Error ? e.message : '清理失败','error'); return }
+    setSpaceRevision(n=>n+1)
     const nextDraft = normalizeDraftSettings(useStore.getState().settings)
     setDraft(nextDraft)
     setTimeoutInput(String(getActiveApiProfile(nextDraft).timeout))
@@ -2257,23 +2260,15 @@ export default function SettingsModal() {
                   <div className="flex items-center gap-2 mb-1">
                     <ExportIcon className="w-4 h-4 text-gray-700 dark:text-gray-300" />
                     <h4 className="text-sm font-bold text-gray-800 dark:text-gray-100">导出数据</h4>
+                    <div className="ml-auto flex gap-3 text-xs"><button type="button" className="text-blue-500" onClick={() => setExportCategories(EXPORT_CATEGORIES.map(([key]) => key))}>全选</button><button type="button" className="text-gray-400" onClick={() => setExportCategories([])}>全不选</button></div>
                   </div>
                   <div className="flex flex-wrap gap-x-6 gap-y-3">
-                    <Checkbox
-                      checked={exportConfig}
-                      onChange={setExportConfig}
-                      label="包含配置"
-                    />
-                    <Checkbox
-                      checked={exportTasks}
-                      onChange={setExportTasks}
-                      label="包含任务和图片"
-                    />
+                    {EXPORT_CATEGORIES.map(([key,label]) => <Checkbox key={key} checked={exportCategories.includes(key)} onChange={checked => setExportCategories(values => checked ? [...values,key] : values.filter(value => value !== key))} label={label} />)}
                   </div>
-                  <p className="text-xs leading-relaxed text-gray-400 dark:text-gray-500">文字笔记会随备份一并导出。</p>
+                  <p className="text-xs leading-relaxed text-gray-400 dark:text-gray-500">可单选或多选。分类历史仅携带关联图片；完整配置包含两类 API 和偏好。单独 API 导出只包含自己的配置，含私人 Key，请妥善保管。笔记排序随备份保存。</p>
                   <button
-                    onClick={() => exportData({ exportConfig, exportTasks })}
-                    disabled={!exportConfig && !exportTasks}
+                    onClick={() => exportData({ categories: exportCategories })}
+                    disabled={!exportCategories.length}
                     className="w-full rounded-xl bg-gray-100/80 px-4 py-2.5 text-sm font-medium text-gray-700 transition-all hover:bg-gray-200 hover:text-gray-900 disabled:opacity-50 disabled:hover:bg-gray-100/80 disabled:hover:text-gray-700 dark:bg-white/[0.06] dark:text-gray-300 dark:hover:bg-white/[0.1] dark:hover:text-white dark:disabled:hover:bg-white/[0.06] dark:disabled:hover:text-gray-300 flex items-center justify-center gap-2"
                   >
                     导出所选数据
@@ -2286,21 +2281,13 @@ export default function SettingsModal() {
                     <h4 className="text-sm font-bold text-gray-800 dark:text-gray-100">导入数据</h4>
                   </div>
                   <div className="flex flex-wrap gap-x-6 gap-y-3">
-                    <Checkbox
-                      checked={importConfig}
-                      onChange={setImportConfig}
-                      label="包含配置"
-                    />
-                    <Checkbox
-                      checked={importTasks}
-                      onChange={setImportTasks}
-                      label="包含任务和图片"
-                    />
+                    {EXPORT_CATEGORIES.map(([key,label])=><Checkbox key={key} checked={importCategories.includes(key)} onChange={on=>setImportCategories(prev=>on?[...prev,key]:prev.filter(k=>k!==key))} label={label} />)}
+                    <button type="button" className="text-xs text-blue-500" onClick={()=>setImportCategories(importCategories.length ? [] : EXPORT_CATEGORIES.map(([k])=>k))}>{importCategories.length ? '全不选':'全选'}</button>
                   </div>
                   <p className="text-xs leading-relaxed text-gray-400 dark:text-gray-500">备份中的文字笔记会按更新时间与本地笔记合并。</p>
                   <button
                     onClick={() => importInputRef.current?.click()}
-                    disabled={(!importConfig && !importTasks) || isImportingData}
+                    disabled={!importCategories.length || isImportingData}
                     className="w-full rounded-xl bg-gray-100/80 px-4 py-2.5 text-sm font-medium text-gray-700 transition-all hover:bg-gray-200 hover:text-gray-900 disabled:opacity-50 disabled:hover:bg-gray-100/80 disabled:hover:text-gray-700 dark:bg-white/[0.06] dark:text-gray-300 dark:hover:bg-white/[0.1] dark:hover:text-white dark:disabled:hover:bg-white/[0.06] dark:disabled:hover:text-gray-300 flex items-center justify-center gap-2"
                   >
                     {isImportingData ? (
@@ -2336,22 +2323,18 @@ export default function SettingsModal() {
                       label="包含配置"
                       tone="danger"
                     />
-                    <Checkbox
-                      checked={clearTasks}
-                      onChange={setClearTasks}
-                      label="包含任务和图片"
-                      tone="danger"
-                    />
+                    {CLEAR_HISTORY.map(([key,label])=><Checkbox key={key} tone="danger" checked={histories.includes(key)} onChange={on=>setHistories(prev=>on?[...prev,key]:prev.filter(k=>k!==key))} label={label} />)}
                   </div>
+                  <ClearSpaceEstimate histories={histories} config={clearConfig} revision={spaceRevision} />
                   <button
                     onClick={() =>
                       setConfirmDialog({
                         title: '清空所选数据',
-                        message: `确定要清空所选的数据吗？此操作不可恢复。`,
+                        message: '将清空当前浏览器中所选数据：' + [...(clearConfig ? ['配置'] : []), ...CLEAR_HISTORY.filter(([k])=>histories.includes(k)).map(([,label])=>label)].join('、') + '。未被使用的关联图片也会删除。建议先导出备份。',
                         action: () => handleClearAllData(),
                       })
                     }
-                    disabled={!clearConfig && !clearTasks}
+                    disabled={!clearConfig && !histories.length}
                     className="w-full rounded-xl border border-red-200/60 bg-red-50/50 px-4 py-2.5 text-sm font-medium text-red-500 transition-all hover:bg-red-50 hover:border-red-200 hover:text-red-600 disabled:opacity-50 disabled:hover:bg-red-50/50 disabled:hover:border-red-200/60 disabled:hover:text-red-500 dark:border-red-500/15 dark:bg-red-500/5 dark:text-red-400 dark:hover:bg-red-500/10 dark:hover:border-red-500/30 dark:hover:text-red-300 dark:disabled:hover:bg-red-500/5 dark:disabled:hover:border-red-500/15 dark:disabled:hover:text-red-400"
                   >
                     清空所选数据

@@ -8,6 +8,7 @@ import {
   searchTextNotes,
   TEXT_NOTES_STORAGE_KEY,
   upsertTextNote,
+  reorderTextNotes,
 } from './textNotes'
 
 const note = (id: string, updatedAt: number, title = id) => ({ id, title, content: `content-${id}`, createdAt: 1, updatedAt })
@@ -22,6 +23,15 @@ function memoryStorage() {
 }
 
 describe('text notes', () => {
+  it('keeps manual order through reload, editing and export/import normalization', () => {
+    const storage=memoryStorage()
+    const ordered=reorderTextNotes([note('a',3),note('b',2),note('c',1)],'c','a')
+    saveTextNotes(ordered,storage)
+    expect(readTextNotes(storage).map(n=>n.id)).toEqual(['c','a','b'])
+    const edited=upsertTextNote(readTextNotes(storage),{...note('b',100),content:'edited'})
+    expect(edited.map(n=>n.id)).toEqual(['c','a','b'])
+    expect(mergeTextNotes([],JSON.parse(JSON.stringify(edited))).map(n=>n.id)).toEqual(['c','a','b'])
+  })
   it('normalizes, deduplicates and sorts notes', () => {
     expect(normalizeTextNotes([note('a', 2), note('b', 3), note('a', 4), { id: '', title: '', content: '' }]).map((item) => item.id)).toEqual(['a', 'b'])
   })

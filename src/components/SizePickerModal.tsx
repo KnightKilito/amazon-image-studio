@@ -65,7 +65,7 @@ export default function SizePickerModal({ currentSize, onSelect, onClose, allowA
   // Resolution mode state
   const [customW, setCustomW] = useState(currentParsedSize?.width ?? '1024')
   const [customH, setCustomH] = useState(currentParsedSize?.height ?? '1024')
-  const [resolutionRatioLocked, setResolutionRatioLocked] = useState(true)
+  const [resolutionRatioLocked, setResolutionRatioLocked] = useRatioLock('size-picker', true)
   const lockedResolutionRatioRef = useRef(
     (Number(currentParsedSize?.width) || 1024) / (Number(currentParsedSize?.height) || 1024),
   )
@@ -165,7 +165,7 @@ export default function SizePickerModal({ currentSize, onSelect, onClose, allowA
         lockedResolutionRatioRef.current = width / height
       }
     }
-    setResolutionRatioLocked((current) => !current)
+    setResolutionRatioLocked(!resolutionRatioLocked)
   }
 
   const applySize = () => {
@@ -412,3 +412,4 @@ export default function SizePickerModal({ currentSize, onSelect, onClose, allowA
     </div>
   )
 }
+import { useRatioLock } from '../hooks/useRatioLock'

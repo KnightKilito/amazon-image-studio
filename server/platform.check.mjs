@@ -84,12 +84,29 @@ test('active sessions renew silently while invalid and absolute-expired sessions
   f.store.putSession(id, current, current.expires)
   const response = await f.call('/studio-api/session', { session })
   assert.equal(response.status, 200)
-  assert.match(response.headers.get('set-cookie'), /HttpOnly; SameSite=Strict; Max-Age=43/)
+  assert.match(response.headers.get('set-cookie'), /HttpOnly; SameSite=Strict/)
+  assert.doesNotMatch(response.headers.get('set-cookie'), /Max-Age|Expires/i)
   assert.ok(f.store.session(id).expires > Date.now() + 11 * 3600000)
   current.createdAt = Date.now() - 31 * 86400000
   f.store.putSession(id, current, current.expires)
   assert.equal((await f.call('/studio-api/session', { session })).status, 401)
   assert.equal(f.store.session(id), null)
+})
+
+test('seven-day remember cookie resumes without password and is revoked on logout', async t => {
+  const f = await fixture(t)
+  const r = await f.call('/studio-api/session',{method:'POST',body:{username:'user',password:'password',remember:true}})
+  assert.equal(r.status,200)
+  const header = r.headers.get('set-cookie')
+  assert.match(header,/HttpOnly; SameSite=Strict; Max-Age=604800/)
+  const s = {cookie:header.split(';')[0],csrf:(await r.json()).csrf}
+  const id=createHash('sha256').update(s.cookie.split('=')[1]).digest('hex')
+  const row=f.store.session(id)
+  assert.equal(row.expires-row.createdAt,604800000)
+  assert.equal((await f.call('/studio-api/session',{session:s})).status,200)
+  assert.equal(f.store.session(id).expires,row.expires)
+  assert.equal((await f.call('/studio-api/session',{session:s,method:'DELETE'})).status,200)
+  assert.equal((await f.call('/studio-api/session',{session:s})).status,401)
 })
 
 test('password changes require policy, CSRF, current password and revoke only the user sessions', async t => {

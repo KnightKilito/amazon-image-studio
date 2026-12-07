@@ -55,8 +55,8 @@ async function refreshConnectionsOnce() {
   const connections = await platformRequest<Connections>('/studio-api/me/connections')
   update({ connections })
 }
-export async function loginPlatform(username: string, password: string) {
-  await platformRequest('/studio-api/session', { method: 'POST', body: JSON.stringify({ username, password }) })
+export async function loginPlatform(username: string, password: string, remember = false) {
+  await platformRequest('/studio-api/session', { method: 'POST', body: JSON.stringify({ username, password, remember }) })
   try { localStorage.setItem('studio.auth-event', String(Date.now())) } catch { /* Login still works when storage is unavailable. */ }
   window.location.reload()
 }

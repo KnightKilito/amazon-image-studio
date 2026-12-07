@@ -2,11 +2,11 @@
 id: account-routing
 title: 普通用户使用教程
 navTitle: 用户入门
-description: v5.0.0 从登录、选择 API 配置到策划生图、余额查询与数据备份的完整流程。
+description: v5.1.0 从登录、选择 API 配置到策划生图、余额查询与数据备份的完整流程。
 eyebrow: 先看这里
 order: 5
 icon: book
-tags: [v5.0.0, 用户入门, API 配置, 余额与数据]
+tags: [v5.1.0, 用户入门, API 配置, 余额与数据]
 ---
 
 ## 01 第一次使用：我需要准备什么

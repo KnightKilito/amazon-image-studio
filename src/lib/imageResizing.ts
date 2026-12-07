@@ -1,6 +1,6 @@
 import { canvasToBlob, loadImage } from './canvasImage'
 
-export type ImageResizeMode = 'contain' | 'stretch'
+export type ImageResizeMode = 'contain' | 'stretch' | 'cover'
 export type ImageResizeOutputFormat = 'png' | 'jpeg' | 'webp'
 
 export interface ImageResizeOptions {
@@ -13,6 +13,7 @@ export interface ImageResizeOptions {
 }
 
 export interface ImageResizePlan {
+  crop: { x: number; y: number; width: number; height: number }
   sourceWidth: number
   sourceHeight: number
   targetWidth: number
@@ -63,9 +64,13 @@ export function getImageResizePlan(
     throw new Error('调整后的单张图片不能超过 6400 万像素。')
   }
 
-  const scaleX = targetWidth / sourceWidth
-  const scaleY = targetHeight / sourceHeight
+  const coverScale = Math.max(targetWidth / sourceWidth, targetHeight / sourceHeight)
+  const width = options.mode === 'cover' ? Math.min(sourceWidth, targetWidth / coverScale) : sourceWidth
+  const height = options.mode === 'cover' ? Math.min(sourceHeight, targetHeight / coverScale) : sourceHeight
+  const scaleX = targetWidth / width
+  const scaleY = targetHeight / height
   return {
+    crop: { x: (sourceWidth - width) / 2, y: (sourceHeight - height) / 2, width, height },
     sourceWidth,
     sourceHeight,
     targetWidth,
@@ -158,7 +163,8 @@ export async function resizeImageDataUrl(dataUrl: string, options: ImageResizeOp
     context.fillStyle = '#ffffff'
     context.fillRect(0, 0, canvas.width, canvas.height)
   }
-  context.drawImage(image, 0, 0, plan.targetWidth, plan.targetHeight)
+  const { x, y, width, height } = plan.crop
+  context.drawImage(image, x, y, width, height, 0, 0, plan.targetWidth, plan.targetHeight)
 
   const mimeType = options.outputFormat === 'jpeg' ? 'image/jpeg' : `image/${options.outputFormat}`
   const encoderQuality = options.outputFormat === 'png'

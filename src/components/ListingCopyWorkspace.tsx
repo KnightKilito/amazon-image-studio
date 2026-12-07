@@ -1,3 +1,4 @@
+import { confirmClearHistory, HISTORY_CHANGE } from '../store'
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react'
 import type {
   AmazonMarketplace,
@@ -300,6 +301,11 @@ export default function ListingCopyWorkspace() {
   latestResultRef.current = result
   const [referenceImages, setReferenceImages] = useState<InputImage[]>([])
   const [sessions, setSessions] = useState<ListingCopySession[]>([])
+  useEffect(()=>{
+    const refresh=()=>{void getAllListingCopySessions().then(setSessions).catch(()=>useStore.getState().showToast('历史刷新失败，请刷新页面','error'))}
+    window.addEventListener(HISTORY_CHANGE,refresh)
+    return ()=>window.removeEventListener(HISTORY_CHANGE,refresh)
+  },[])
   const [showHistory, setShowHistory] = useState(false)
   const [isGenerating, setIsGenerating] = useState(false)
   const [isUploading, setIsUploading] = useState(false)
@@ -636,6 +642,7 @@ export default function ListingCopyWorkspace() {
           </div>
           {showHistory && (
             <div className="border-b border-gray-200 bg-gray-50 p-4 dark:border-white/[0.08] dark:bg-gray-950/60">
+              <button type="button" className="mb-2 rounded-lg px-2 py-1.5 text-xs font-semibold text-red-500 disabled:opacity-40" disabled={isGenerating || !versions.length} onClick={()=>confirmClearHistory('copy')}>清空全部 Listing 文案历史版本</button>
               {versions.length ? <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-3">{versions.map((session) => (
                 <div key={session.id} className="rounded-xl border border-gray-200 bg-white p-3 dark:border-white/[0.08] dark:bg-gray-900">
                   <div className="flex items-start justify-between gap-2">

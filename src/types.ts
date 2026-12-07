@@ -854,6 +854,7 @@ export interface TextNote {
   content: string
   createdAt: number
   updatedAt: number
+  sortOrder?: number
 }
 
 // ===== 导出数据 =====
@@ -863,6 +864,8 @@ export interface ExportData {
   version: number
   exportedAt: string
   settings?: AppSettings
+  apiProfiles?: ApiProfile[]
+  apiCustomProviders?: CustomProviderDefinition[]
   tasks?: TaskRecord[]
   agentConversations?: AgentConversation[]
   amazonPlannerSessions?: AmazonPlannerSession[]

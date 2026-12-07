@@ -5,6 +5,17 @@ import { createPlatformStore } from './platformStore.mjs'
 import { randomBytes } from 'node:crypto'
 
 const success = (data, headers = {}) => new Response(JSON.stringify({ success: true, data }), { headers: { 'Content-Type': 'application/json', ...headers } })
+test('distinguishes rejected login credentials, disabled password login and rate limits', async () => {
+  for (const [status, reason, expected] of [
+    [200, 'Username or password is incorrect, or user has been banned', 401],
+    [200, 'Password login has been disabled by administrator', 403],
+    [429, '', 429],
+    [500, 'private upstream details', 502],
+  ]) {
+    const client = new NewApiClient('http://new-api:3000', async () => new Response(JSON.stringify({ success: false, message_key: reason }), { status }))
+    await assert.rejects(client.login('test', 'invalid'), e => e.status === expected && !e.message.includes('private upstream details'))
+  }
+})
 test('password update uses a scoped proof, rotated logout and never sends privilege fields', async () => {
   const requests = []
   const client = new NewApiClient('http://new-api:3000', async (url, init) => {

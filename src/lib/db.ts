@@ -207,6 +207,29 @@ export function getAllImages(): Promise<StoredImage[]> {
   return dbTransaction(STORE_IMAGES, 'readonly', (s) => s.getAll())
 }
 
+/** Read one stored record at a time; do not decode images or create missing thumbnails. */
+export async function readImageStorageSizes(): Promise<Map<string, number>> {
+  const db = await openDB()
+  try {
+    return await new Promise<Map<string, number>>((resolve, reject) => {
+      const sizes = new Map<string, number>()
+      const tx = db.transaction([STORE_IMAGES, STORE_THUMBNAILS], 'readonly')
+      for (const name of [STORE_IMAGES, STORE_THUMBNAILS]) {
+        const req = tx.objectStore(name).openCursor()
+        req.onsuccess = () => {
+          const cursor = req.result
+          if (!cursor) return
+          const row = cursor.value
+          sizes.set(row.id, (sizes.get(row.id) ?? 0) + (row.dataUrl?.length ?? 0) + (row.thumbnailDataUrl?.length ?? 0))
+          cursor.continue()
+        }
+      }
+      tx.oncomplete = () => resolve(sizes)
+      tx.onabort = () => reject(tx.error ?? new Error('读取占用失败'))
+    })
+  } finally { db.close() }
+}
+
 export function getAllImageIds(): Promise<string[]> {
   return dbTransaction(STORE_IMAGES, 'readonly', (s) => s.getAllKeys()).then((keys) =>
     keys.map(String),

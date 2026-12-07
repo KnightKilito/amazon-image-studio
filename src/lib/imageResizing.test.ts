@@ -29,6 +29,16 @@ describe('image resizing', () => {
     })
   })
 
+  it.each([
+    [1200, 1600, 0, 200],
+    [1600, 1200, 200, 0],
+    [1200, 1200, 0, 0],
+  ])('center crops %i×%i to an exact square without stretching', (w,h,x,y) => {
+    expect(getImageResizePlan(w,h,{ width:1200,height:1200,mode:'cover' })).toMatchObject({
+      targetWidth:1200,targetHeight:1200,crop:{x,y,width:1200,height:1200},proportional:true,
+    })
+  })
+
   it('allows shrinking and enlarging while enforcing browser-safe limits', () => {
     expect(getImageResizePlan(400, 300, { width: 800, height: 600, mode: 'contain' }).targetWidth).toBe(800)
     expect(() => getImageResizePlan(400, 300, { width: 20000, height: 600, mode: 'stretch' })).toThrow('单边不能超过')
